@@ -1,0 +1,2504 @@
+'use client';
+
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+    Search, 
+    Send, 
+    Paperclip, 
+    User, 
+    CheckCheck, 
+    MessageSquare, 
+    X, 
+    Loader2, 
+    Bot, 
+    Check, 
+    UserCheck, 
+    Users, 
+    Smile, 
+    MoreVertical, 
+    Phone, 
+    ArrowLeft,
+    Sparkles,
+    Trash2,
+    Calendar,
+    ChevronRight,
+    MapPin,
+    MessageCircle,
+    ExternalLink,
+    Download,
+    FileText,
+    Forward,
+    Ban,
+    Terminal,
+    Clock,
+    AlertCircle,
+    Eye,
+    Pencil,
+    ChevronDown,
+    MoreHorizontal,
+    Copy,
+    Reply,
+    CheckSquare,
+    Radio
+} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
+import { Label } from '@/components/ui/label';
+import {
+    Dialog,
+    DialogContent,
+    DialogHeader,
+    DialogTitle,
+    DialogDescription,
+    DialogFooter,
+    DialogTrigger,
+} from '@/components/ui/dialog';
+import { Checkbox } from '@/components/ui/checkbox';
+import api from '@/lib/api';
+import { useRouter } from 'next/navigation';
+import { useToast } from '@/components/ui/use-toast';
+import { format } from 'date-fns';
+import { ptBR } from 'date-fns/locale';
+import { WhatsappDevTerminal } from '../../components/WhatsappDevTerminal';
+import { io, Socket } from 'socket.io-client';
+import { EmojiPickerPopover } from '../../components/EmojiPickerPopover';
+import { QuickMessagesTrigger } from '../../components/QuickMessagesTrigger';
+
+const safeFormat = (d: string | null | undefined, fmt: string) => {
+    if (!d) return '';
+    const dt = new Date(d);
+    return isNaN(dt.getTime()) ? '' : format(dt, fmt, { locale: ptBR });
+};
+
+const getMediaUrl = (url: string) => {
+    if (!url) return '';
+    if (url.startsWith('http')) return url;
+    const apiBase = api.defaults.baseURL || '';
+    const origin = apiBase.replace(/\/api$/, '') || 'http://localhost:4000';
+    return `${origin}${url}`;
+};
+
+const toHumanPhone = (value: any) => {
+    const raw = String(value || '').trim();
+    if (!raw || raw.includes('@lid')) return '';
+    return raw.replace(/@s\.whatsapp\.net/g, '').replace(/\D/g, '');
+};
+
+const getConversationPhone = (conversation: any) => {
+    const candidates = [
+        conversation?.contact_phone,
+        conversation?.contactPhone,
+        conversation?.contact?.phone_formatted,
+        conversation?.contact?.phone,
+        conversation?.remote_jid,
+        conversation?.remoteJid,
+    ];
+
+    for (const candidate of candidates) {
+        const phone = toHumanPhone(candidate);
+        if (phone) return phone;
+    }
+
+    return '';
+};
+
+const getConversationSession = (conversation: any) => String(
+    conversation?.session_id ||
+    conversation?.sessionId ||
+    conversation?.instance_id ||
+    conversation?.instanceId ||
+    ''
+);
+
+const getConversationTimestamp = (conversation: any) => {
+    const value =
+        conversation?.last_message_time ||
+        conversation?.lastMessageTime ||
+        conversation?.updated_at ||
+        conversation?.updatedAt ||
+        conversation?.created_at ||
+        conversation?.createdAt;
+    const time = value ? new Date(value).getTime() : 0;
+    return Number.isFinite(time) ? time : 0;
+};
+
+const getConversationKey = (conversation: any) => {
+    const session = getConversationSession(conversation);
+    const isGroup = Boolean(conversation?.is_group ?? conversation?.isGroup);
+    const altJid = String(conversation?.alt_jid || conversation?.altJid || '');
+    if (isGroup && altJid) return `${session}:group:${altJid}`;
+    if (isGroup && conversation?.conversation_id) return `${session}:group:${conversation.conversation_id}`;
+
+    const phone = getConversationPhone(conversation);
+    if (session && phone) return `${session}:${phone}`;
+    return String(conversation?.id || `${session}:${phone}`);
+};
+
+const normalizePhoneNumber = (phone: string) => {
+    if (!phone) return '';
+    if (String(phone).includes('@lid')) return '';
+    let normalized = String(phone).replace(/@lid/g, '').replace(/@jid/g, '').replace(/\D/g, '');
+    
+    // Se tem 13 digitos e comeca com 55, remover prefixo
+    if (normalized.length === 13 && normalized.startsWith('55')) {
+        normalized = normalized.substring(2);
+    }
+    // Se tem mais de 13 digitos, truncar para 11 (remover extensao)
+    else if (normalized.length > 13) {
+        normalized = normalized.substring(0, 11);
+    }
+    // Se tem 12 digitos, pode ser 55 + 10 ou numero longo, tenta remover 55
+    else if (normalized.length === 12 && normalized.startsWith('55')) {
+        normalized = normalized.substring(2);
+    }
+    
+    // Formatar conforme o comprimento
+    if (normalized.length === 11) {
+        return `(${normalized.slice(0, 2)}) ${normalized.slice(2, 7)}-${normalized.slice(7)}`;
+    }
+    if (normalized.length === 10) {
+        return `(${normalized.slice(0, 2)}) ${normalized.slice(2, 6)}-${normalized.slice(6)}`;
+    }
+    // Se ainda nao esta no formato correto, retornar como esta
+    return normalized;
+};
+
+const dedupeConversations = (items: any[]) => {
+    const byContact = new Map<string, any>();
+
+    for (const conversation of items) {
+        const key = getConversationKey(conversation);
+        const current = byContact.get(key);
+        if (!current || getConversationTimestamp(conversation) >= getConversationTimestamp(current)) {
+            byContact.set(key, conversation);
+        }
+    }
+
+    return Array.from(byContact.values()).sort(
+        (a, b) => getConversationTimestamp(b) - getConversationTimestamp(a)
+    );
+};
+
+const formatWhatsAppText = (text: string) => {
+    if (!text || typeof text !== 'string') return text || null;
+
+    // 1. Extrai blocos de código multi-linhas para não serem quebrados pelas linhas
+    const blocks = text.split(/(```[\s\S]*?```)/g);
+    
+    const parseInline = (inlineText: string, baseKey: string) => {
+        const parts = inlineText.split(/(`[^`\n]+`|\*[^*\n]+\*|_[^_\n]+_|~[^~\n]+~)/g);
+        return parts.map((part, index) => {
+            const key = `${baseKey}-${index}`;
+            if (part.startsWith('`') && part.endsWith('`')) {
+                return <code key={key} className="bg-slate-800/10 dark:bg-slate-200/10 rounded px-1.5 py-0.5 font-mono text-[13px]">{part.slice(1, -1)}</code>;
+            }
+            if (part.startsWith('*') && part.endsWith('*')) {
+                return <strong key={key} className="font-extrabold text-slate-900 dark:text-white drop-shadow-sm">{part.slice(1, -1)}</strong>;
+            }
+            if (part.startsWith('_') && part.endsWith('_')) {
+                return <em key={key} className="italic">{part.slice(1, -1)}</em>;
+            }
+            if (part.startsWith('~') && part.endsWith('~')) {
+                return <s key={key} className="line-through">{part.slice(1, -1)}</s>;
+            }
+            return <span key={key}>{part}</span>;
+        });
+    };
+
+    return blocks.map((block, bIndex) => {
+        if (block.startsWith('```') && block.endsWith('```')) {
+            return (
+                <code key={`code-${bIndex}`} className="bg-slate-800/10 dark:bg-slate-200/10 rounded px-2 py-2 font-mono text-[13px] block whitespace-pre-wrap my-1.5 overflow-x-auto">
+                    {block.slice(3, -3)}
+                </code>
+            );
+        }
+
+        const lines = block.split('\n');
+        const result = [];
+        
+        let listType = ''; 
+        let listItems: React.ReactNode[] = [];
+
+        const flushList = () => {
+            if (listItems.length > 0) {
+                if (listType === 'ul') {
+                    result.push(<ul key={`ul-${bIndex}-${result.length}`} className="list-disc list-inside my-1 space-y-0.5">{[...listItems]}</ul>);
+                } else {
+                    result.push(<ol key={`ol-${bIndex}-${result.length}`} className="list-decimal list-inside my-1 space-y-0.5">{[...listItems]}</ol>);
+                }
+                listItems = [];
+                listType = '';
+            }
+        };
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            
+            // Pula a última linha se for apenas uma quebra vazia no final do bloco
+            if (i === lines.length - 1 && line === '' && lines.length > 1) {
+                continue;
+            }
+            
+            // Lista não numerada
+            const ulMatch = line.match(/^[-*]\s+(.*)$/);
+            if (ulMatch) {
+                if (listType !== 'ul') flushList();
+                listType = 'ul';
+                listItems.push(<li key={`li-${i}`}>{parseInline(ulMatch[1], `li-${i}`)}</li>);
+                continue;
+            }
+            
+            // Lista numerada
+            const olMatch = line.match(/^\d+\.\s+(.*)$/);
+            if (olMatch) {
+                if (listType !== 'ol') flushList();
+                listType = 'ol';
+                listItems.push(<li key={`li-${i}`}>{parseInline(olMatch[1], `li-${i}`)}</li>);
+                continue;
+            }
+
+            // Citação (Blockquote)
+            const quoteMatch = line.match(/^>\s+(.*)$/);
+            if (quoteMatch) {
+                flushList();
+                result.push(
+                    <blockquote key={`bq-${i}`} className="border-l-4 border-emerald-500/50 pl-3 italic my-1 py-1 text-slate-700 dark:text-slate-300 bg-emerald-500/5 rounded-r">
+                        {parseInline(quoteMatch[1], `bq-${i}`)}
+                    </blockquote>
+                );
+                continue;
+            }
+
+            flushList();
+            
+            // Linha normal
+            result.push(
+                <div key={`line-${i}`} className="min-h-[1.25rem] break-words">
+                    {line.length === 0 ? <br /> : parseInline(line, `line-${i}`)}
+                </div>
+            );
+        }
+        
+        flushList();
+        return <React.Fragment key={`frag-${bIndex}`}>{result}</React.Fragment>;
+    });
+};
+
+const getMessageDate = (message: any) => message?.created_at || message?.createdAt || message?.timestamp;
+
+const getDateKey = (value: string | Date | null | undefined) => {
+    if (!value) return '';
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return '';
+    return format(date, 'yyyy-MM-dd');
+};
+
+const formatDateSeparator = (value: string | Date | null | undefined) => {
+    if (!value) return 'Data da mensagem';
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return 'Data da mensagem';
+    return format(date, "dd 'de' MMMM 'de' yyyy", { locale: ptBR });
+};
+
+const formatTicketClosedAt = (value: string | Date | null | undefined) => {
+    if (!value) return 'Ticket resolvido';
+    const date = new Date(value);
+    if (isNaN(date.getTime())) return 'Ticket resolvido';
+    return `Ticket resolvido em: ${format(date, 'dd/MM/yyyy HH:mm', { locale: ptBR })}`;
+};
+
+const isTicketClosedMessage = (message: any) =>
+    message?.type === 'ticket_closed' ||
+    message?.message_type === 'ticket_closed' ||
+    message?.status === 'system' && /ticket (fechado|resolvido)/i.test(String(message?.content || ''));
+
+const hasRenderableMessagePayload = (message: any) => Boolean(
+    String(message?.content || '').trim() ||
+    message?.media_url ||
+    message?.mediaUrl ||
+    message?.media_mime_type ||
+    message?.mediaMimeType ||
+    message?.media_filename ||
+    message?.mediaFilename
+);
+
+type ChatTimelineItem =
+    | { kind: 'date'; id: string; label: string }
+    | { kind: 'ticket'; id: string; label: string }
+    | { kind: 'closed'; id: string; label: string }
+    | { kind: 'system_event'; id: string; label: string }
+    | { kind: 'message'; id: string; message: any };
+
+const buildChatTimeline = (items: any[], isGroup: boolean = false, currentTicketNumber?: number | null): ChatTimelineItem[] => {
+    const timeline: ChatTimelineItem[] = [];
+    let currentDateKey = '';
+    const totalTickets = items.filter(isTicketClosedMessage).length + 1;
+    let currentTicketIndex = 1;
+    let needsTicketHeader = true;
+
+    items.forEach((message, index) => {
+        const messageDate = getMessageDate(message);
+        const dateKey = getDateKey(messageDate);
+
+        if (dateKey && dateKey !== currentDateKey) {
+            currentDateKey = dateKey;
+            timeline.push({
+                kind: 'date',
+                id: `date-${dateKey}-${index}`,
+                label: formatDateSeparator(messageDate)
+            });
+        }
+
+        if (!isGroup && needsTicketHeader) {
+            const isLastTicket = currentTicketIndex === totalTickets;
+            let label = 'Atendimento Anterior';
+            
+            if (isLastTicket && currentTicketNumber) {
+                const parsedDate = messageDate ? new Date(messageDate) : new Date();
+                const year = isNaN(parsedDate.getTime()) ? new Date().getFullYear() : parsedDate.getFullYear();
+                label = `Ticket ${year}${currentTicketNumber}`;
+            }
+
+            timeline.push({
+                kind: 'ticket',
+                id: `ticket-${currentTicketIndex}-${index}`,
+                label
+            });
+            needsTicketHeader = false;
+        }
+
+        if (isTicketClosedMessage(message)) {
+            timeline.push({
+                kind: 'closed',
+                id: `closed-${message.id || index}`,
+                label: formatTicketClosedAt(messageDate)
+            });
+            currentTicketIndex += 1;
+            needsTicketHeader = true;
+            return;
+        }
+
+        if (message.is_system_event) {
+            // Se for grupo, ocultar a mensagem de "TICKET CRIADO"
+            if (isGroup && String(message.content).toUpperCase().includes('TICKET CRIADO')) {
+                return;
+            }
+
+            timeline.push({
+                kind: 'system_event',
+                id: `event-${message.id || index}`,
+                label: message.content || 'Evento de sistema'
+            });
+            return;
+        }
+
+        if (!hasRenderableMessagePayload(message) && !message.is_deleted) {
+            return;
+        }
+
+        timeline.push({
+            kind: 'message',
+            id: String(message.id || message.message_id || index),
+            message
+        });
+    });
+
+    return timeline;
+};
+
+export default function WhatsappChatPage() {
+    const router = useRouter();
+    const { toast } = useToast();
+
+    const [conversations, setConversations] = useState<any[]>([]);
+    const [messages, setMessages] = useState<any[]>([]);
+    const [selected, setSelected] = useState<any>(null);
+    const [connections, setConnections] = useState<any[]>([]);
+    const [queues, setQueues] = useState<any[]>([]);
+    const [hasConnectionsPermission, setHasConnectionsPermission] = useState<boolean | null>(null);
+    const [input, setInput] = useState('');
+    const [inputResetKey, setInputResetKey] = useState(0);
+    const [loading, setLoading] = useState(true);
+    const [sending, setSending] = useState(false);
+    const [search, setSearch] = useState('');
+    const [searchExpanded, setSearchExpanded] = useState(false);
+    const [tab, setTab] = useState<'pendentes' | 'atendendo' | 'fechados'>('pendentes');
+    const [atendendoSubFilter, setAtendendoSubFilter] = useState<'todos' | 'aguardando_cliente' | 'sem_resposta' | 'sla_vencido'>('todos');
+    const [filterType, setFilterType] = useState<'all' | 'mine'>('mine');
+    const [includeGroups, setIncludeGroups] = useState(false);
+    const [currentUser, setCurrentUser] = useState<any>(null);
+    const [queueModalOpen, setQueueModalOpen] = useState(false);
+    const [selectedQueues, setSelectedQueues] = useState<string[]>([]);
+    const [queueSearch, setQueueSearch] = useState('');
+    const [botToggling, setBotToggling] = useState(false);
+
+    useEffect(() => {
+        const savedIncludeGroups = localStorage.getItem('includeGroups');
+        if (savedIncludeGroups) setIncludeGroups(savedIncludeGroups === 'true');
+
+        const savedQueues = localStorage.getItem('selectedQueues');
+        if (savedQueues) setSelectedQueues(JSON.parse(savedQueues));
+    }, []);
+
+    useEffect(() => {
+        localStorage.setItem('includeGroups', String(includeGroups));
+    }, [includeGroups]);
+
+    useEffect(() => {
+        localStorage.setItem('selectedQueues', JSON.stringify(selectedQueues));
+    }, [selectedQueues]);
+    const [showDeletedId, setShowDeletedId] = useState<string | null>(null);
+    const [showEditHistoryId, setShowEditHistoryId] = useState<string | null>(null);
+    const [resolving, setResolving] = useState(false);
+    const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+    const [editInputText, setEditInputText] = useState('');
+    
+    // Lazy Avatar Enrichment
+    const avatarMapRef = useRef(new Map<number, string>());
+    const [, setAvatarTick] = useState(0);
+    const [deletingMessageId, setDeletingMessageId] = useState<string | null>(null);
+    const [contextMenuMsg, setContextMenuMsg] = useState<any | null>(null);
+    const [contextMenuCoords, setContextMenuCoords] = useState<{ x: number; y: number } | null>(null);
+    const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+    
+    const endRef = useRef<HTMLDivElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const sendingRef = useRef(false);
+    const socketRef = useRef<Socket | null>(null);
+
+    // Sidebar resizing states
+    const [sidebarWidth, setSidebarWidth] = useState(340);
+    const [isResizing, setIsResizing] = useState(false);
+    const sidebarRef = useRef<HTMLDivElement>(null);
+
+    // Contact sidebar states
+    const [showContactSidebar, setShowContactSidebar] = useState(false);
+    const [selectedContactForSidebar, setSelectedContactForSidebar] = useState<any>(null);
+
+    const startResizing = (mouseDownEvent: React.MouseEvent) => {
+        mouseDownEvent.preventDefault();
+        setIsResizing(true);
+    };
+
+    const handleOpenContactSidebar = (contact: any) => {
+        console.log('Opening contact sidebar for:', contact);
+        setSelectedContactForSidebar(contact);
+        setShowContactSidebar(true);
+    };
+
+    useEffect(() => {
+        const handleMouseMove = (mouseMoveEvent: MouseEvent) => {
+            if (!isResizing || !sidebarRef.current) return;
+            const sidebarRect = sidebarRef.current.getBoundingClientRect();
+            const newWidth = mouseMoveEvent.clientX - sidebarRect.left;
+            if (newWidth >= 260 && newWidth <= 500) {
+                setSidebarWidth(newWidth);
+            }
+        };
+
+        const handleMouseUp = () => {
+            setIsResizing(false);
+        };
+
+        if (isResizing) {
+            document.addEventListener('mousemove', handleMouseMove);
+            document.addEventListener('mouseup', handleMouseUp);
+            document.body.style.userSelect = 'none';
+        } else {
+            document.body.style.userSelect = '';
+        }
+
+        return () => {
+            document.removeEventListener('mousemove', handleMouseMove);
+            document.removeEventListener('mouseup', handleMouseUp);
+            document.body.style.userSelect = '';
+        };
+    }, [isResizing]);
+
+    // Fetch current user details
+    useEffect(() => {
+        const fetchUser = async () => {
+            try {
+                const res = await api.get('/auth/me');
+                setCurrentUser(res.data);
+            } catch { /* silencioso */ }
+        };
+        fetchUser();
+    }, []);
+
+    // Fetch connections and check permissions
+    useEffect(() => {
+        const checkPermAndFetch = async () => {
+            try {
+                const { PermissionService } = await import('../../services/permissionService');
+                const allowed = await PermissionService.checkPermission('whatsapp', 'view_connections');
+                setHasConnectionsPermission(allowed);
+                
+                if (allowed) {
+                    const [sessionsRes, queuesRes] = await Promise.all([
+                        api.get('/whatsapp/sessions'),
+                        api.get('/whatsapp/queues')
+                    ]);
+                    setConnections(Array.isArray(sessionsRes.data) ? sessionsRes.data : []);
+                    setQueues(Array.isArray(queuesRes.data) ? queuesRes.data : []);
+                }
+            } catch (e) {
+                console.error('Erro ao buscar conexões/permissões:', e);
+            }
+        };
+        
+        checkPermAndFetch();
+        
+        const interval = setInterval(async () => {
+            try {
+                const { PermissionService } = await import('../../services/permissionService');
+                const allowed = await PermissionService.checkPermission('whatsapp', 'view_connections');
+                setHasConnectionsPermission(allowed);
+                if (allowed) {
+                    const [sessionsRes, queuesRes] = await Promise.all([
+                        api.get('/whatsapp/sessions'),
+                        api.get('/whatsapp/queues')
+                    ]);
+                    setConnections(Array.isArray(sessionsRes.data) ? sessionsRes.data : []);
+                    setQueues(Array.isArray(queuesRes.data) ? queuesRes.data : []);
+                }
+            } catch (e) { /* silencioso */ }
+        }, 15000);
+        
+        return () => clearInterval(interval);
+    }, []);
+
+    const fetchConversations = async () => {
+        try {
+            // Fetch all tickets, we'll filter in frontend
+            const res = await api.get('/whatsapp/tickets');
+            const rawTickets = Array.isArray(res.data) ? res.data : [];
+            
+            const mappedConversations = rawTickets.map(t => ({
+                id: t.id,
+                contact_id: t.contactId || t.contact?.id,
+                contact_name: t.contact?.nome_exibicao || t.conversation?.contactName || t.contactName,
+                contact_phone: toHumanPhone(t.contact?.phone_formatted || t.contact?.phone || t.contactPhone),
+                unreadCount: t.unreadCount,
+                last_message: t.lastMessagePreview,
+                last_message_time: t.lastInteractionAt,
+                bot_paused: !t.botActive,
+                assigned_staff: t.assignedUserId,
+                assigned_name: t.assignedUserName,
+                status: t.status,
+                ticket_number: t.ticketNumber,
+                conversation_id: t.conversationId,
+                session_id: t.conversation?.sessionId,
+                department_id: t.departmentId,
+                profile_picture: t.contact?.profile_picture || t.conversation?.profilePicture || t.profilePicture || t.profile_picture,
+                // Metadados de grupo
+                is_group: t.conversation?.isGroup ?? t.isGroup ?? false,
+                alt_jid: t.conversation?.altJid ?? t.altJid ?? null,
+                _ticket: t
+            }));
+
+            const nextConversations = dedupeConversations(mappedConversations);
+            setConversations(nextConversations);
+            setSelected((current: any) => {
+                if (!current) return current;
+                return nextConversations.find(c => c.id === current.id) ||
+                    nextConversations.find(c => getConversationKey(c) === getConversationKey(current)) ||
+                    current;
+            });
+        } catch (err) { console.error('Erro ao buscar tickets', err); }
+        finally { setLoading(false); }
+    };
+
+    const fetchMessages = async (id: string) => {
+        try {
+            const res = await api.get(`/whatsapp/tickets/${id}/timeline`);
+            const data = Array.isArray(res.data) ? res.data : [];
+            
+            const mappedMessages = data.map(item => {
+                if (item.timelineType === 'event') {
+                    return {
+                        id: item.id,
+                        content: item.message,
+                        is_system_event: true,
+                        created_at: item.date,
+                        event_type: item.eventType
+                    };
+                }
+                return {
+                    id: item.id,
+                    content: item.editedContent || item.content,
+                    is_from_me: item.direction === 'out',
+                    created_at: item.date,
+                    media_url: item.mediaUrl,
+                    media_mime_type: item.mediaMimeType,
+                    media_filename: item.mediaFilename,
+                    status: item.status,
+                    type: item.type,
+                    is_edited: !!item.editedContent,
+                    is_deleted: !!item.deleted,
+                    deleted_at: item.deletedAt,
+                    edit_history: item.editHistory,
+                    is_group: item.is_group ?? item.isGroup ?? false,
+                    alt_jid: item.alt_jid || item.altJid || null,
+                    participant_jid: item.participant_jid || item.participantJid || null,
+                    participant_name: item.participant_name || item.participantName || item.senderName || item.sender_name || null,
+                    participant_profile_picture: item.participant_profile_picture || item.participantProfilePicture || null,
+                    participant_contact: item.participant_contact || item.participantContact || null
+                };
+            });
+            setMessages(mappedMessages);
+        } catch { setMessages([]); }
+    };
+
+    // Fetch conversations on mount
+    useEffect(() => { 
+        fetchConversations(); 
+    }, []);
+
+    // Check for ticket to select on page load
+    useEffect(() => {
+        const ticketIdToSelect = localStorage.getItem('selectTicket');
+        console.log('Chat page mount: checking localStorage for ticket:', ticketIdToSelect);
+        
+        if (ticketIdToSelect) {
+            // If there's a ticket to select, fetch conversations immediately
+            console.log('Chat page mount: fetching conversations because of ticket to select');
+            fetchConversations();
+        }
+    }, []);
+
+    useEffect(() => {
+        console.log('Chat page useEffect: conversations length:', conversations.length);
+        // Verifica se há um ticket para selecionar no localStorage
+        const ticketIdToSelect = localStorage.getItem('selectTicket');
+        console.log('Ticket ID to select from localStorage:', ticketIdToSelect);
+        
+        if (ticketIdToSelect && conversations.length > 0) {
+            const ticket = conversations.find(c => c.id === ticketIdToSelect);
+            if (ticket) {
+                console.log('Auto-selecting ticket from localStorage:', ticket);
+                setSelected(ticket);
+                localStorage.removeItem('selectTicket');
+            } else {
+                console.log('Ticket not found in conversations:', ticketIdToSelect);
+            }
+        } else if (ticketIdToSelect) {
+            console.log('Conversations not loaded yet, will try again later');
+        }
+    }, [conversations]);
+
+    // Fetch messages once when selected ticket changes
+    useEffect(() => { 
+        if (selected) { 
+            fetchMessages(selected.id); 
+        } 
+    }, [selected]);
+
+    // Socket.IO real-time event-driven synchronization hook
+    useEffect(() => {
+        const tenantStr = localStorage.getItem('tenantId') || localStorage.getItem('pluggor_tenantId') || '';
+        const backendUrl = process.env.NEXT_PUBLIC_API_URL || '/api';
+        let baseUrl = backendUrl.replace(/\/api$/, '');
+        if (!baseUrl.startsWith('http')) {
+            baseUrl = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:4000';
+        }
+
+        console.log('Connecting to WebSocket namespace /whatsapp at:', baseUrl, 'with tenantId:', tenantStr);
+
+        const socket = io(`${baseUrl}/whatsapp`, {
+            path: '/socket.io',
+            withCredentials: true,
+            transports: ['websocket', 'polling'],
+            query: { tenantId: tenantStr }
+        });
+
+        socketRef.current = socket;
+
+        socket.on('connect', () => {
+            console.log('WebSocket connected successfully to /whatsapp namespace!');
+        });
+
+        // Ao conectar, entra na sala do grupo se houver uma conversa de grupo selecionada
+        socket.on('connect', () => {
+            setSelected((current: any) => {
+                if (current?.is_group && current?.conversation_id) {
+                    socket.emit('join_group_room', { conversationId: current.conversation_id });
+                }
+                return current;
+            });
+        });
+
+        socket.on('connect_error', (err) => {
+            console.error('WebSocket connection error:', err);
+        });
+
+        // Listen for new messages (and updates like edits/deletes/status)
+        socket.on('new_message', (data: any) => {
+            console.log('Real-time message received:', data);
+
+            setSelected((current: any) => {
+                // Validação de grupo: mensagem de grupo só é exibida na conversa do seu grupo
+                const isGroupMsg = data.isGroup || data.is_group || false;
+                const matchesTicket = current?.id === data.ticketId;
+                const matchesConversation = current?.conversation_id === data.conversationId;
+
+                // Para mensagens de grupo: exige match pelo conversationId (JID do grupo)
+                // Para mensagens individuais: aceita match por ticketId ou conversationId
+                const shouldDisplay = isGroupMsg
+                    ? matchesConversation
+                    : (matchesTicket || matchesConversation);
+
+                if (current && shouldDisplay) {
+                    setMessages((prev) => {
+                        const exists = prev.some(m => m.id === data.id || m.id === data.messageId || m.id === data.externalMessageId);
+                        
+                        const mapped = {
+                            id: data.id || data.messageId || data.externalMessageId,
+                            content: data.editedContent || data.content,
+                            is_from_me: data.direction === 'out' || data.isFromMe,
+                            created_at: data.timestamp || data.createdAt || data.date,
+                            media_url: data.mediaUrl || data.media_url,
+                            media_mime_type: data.mediaMimeType || data.media_mime_type,
+                            media_filename: data.mediaFilename || data.media_filename,
+                            status: data.status,
+                            type: data.type || data.message_type || 'conversation',
+                            is_edited: !!data.editedContent,
+                            is_deleted: !!data.deleted,
+                            deleted_at: data.deletedAt,
+                            edit_history: data.editHistory,
+                            is_group: data.is_group ?? data.isGroup ?? false,
+                            alt_jid: data.alt_jid || data.altJid || null,
+                            participant_jid: data.participant_jid || data.participantJid || data.senderParticipant || null,
+                            participant_name: data.participant_name || data.participantName || data.senderName || data.sender_name || null,
+                            participant_profile_picture: data.participant_profile_picture || data.participantProfilePicture || null,
+                            participant_contact: data.participant_contact || data.participantContact || null
+                        };
+
+                        if (exists) {
+                            return prev.map(m => (m.id === data.id || m.id === data.messageId || m.id === data.externalMessageId) ? { ...m, ...mapped } : m);
+                        }
+                        return [...prev, mapped];
+                    });
+                }
+                return current;
+            });
+        });
+
+        // Listen for conversation and ticket updates (unread count, status, bot active)
+        socket.on('contact_avatar_updated_batch', (updates: { contactId: number; avatarUrl: string | null }[]) => {
+            let changed = false;
+            for (const update of updates) {
+                if (avatarMapRef.current.get(update.contactId) !== update.avatarUrl) {
+                    avatarMapRef.current.set(update.contactId, update.avatarUrl || '');
+                    changed = true;
+                }
+            }
+            if (changed) {
+                requestAnimationFrame(() => setAvatarTick(t => t + 1));
+            }
+        });
+
+        socket.on('conversation_update', (data: any) => {
+            console.log('Real-time conversation update received:', data);
+
+            setConversations((prev) => {
+                const nextList = [...prev];
+                const idx = nextList.findIndex(c => c.id === data.id || c.conversation_id === data.conversation_id);
+
+                const mappedConv = {
+                    id: data.id,
+                    contact_id: data.contact_id || data.contactId || data.contact?.id,
+                    contact_name: data.contact_name || data.contactName || (data.contact?.nomeExibicao || data.contact?.nome_exibicao),
+                    contact_phone: toHumanPhone(data.contact_phone || data.contactPhone || (data.contact?.phoneOriginal || data.contact?.phone)),
+                    unreadCount: typeof data.unreadCount === 'number' ? data.unreadCount : (data.unread_count || 0),
+                    last_message: data.last_message || data.lastMessagePreview || data.lastMessage,
+                    last_message_time: data.last_message_time || data.lastInteractionAt || data.lastMessageTime,
+                    bot_paused: data.bot_paused ?? (!data.botActive),
+                    assigned_staff: data.assigned_staff || data.assignedUserId,
+                    assigned_name: data.assigned_name || data.assignedUserName,
+                    status: data.status,
+                    ticket_number: data.ticket_number || data.ticketNumber,
+                    conversation_id: data.conversation_id || data.conversationId,
+                    session_id: data.session_id || data.sessionId,
+                    department_id: data.department_id || data.departmentId,
+                    profile_picture: data.profile_picture || data.profilePicture || (data.contact?.profilePicture || data.contact?.profile_picture),
+                    is_group: data.is_group ?? data.isGroup ?? false,
+                    alt_jid: data.alt_jid || data.altJid || null,
+                    _ticket: data._ticket || data
+                };
+
+                const isFinalizado = mappedConv.status === 'FINALIZADO';
+                const shouldShowInCurrentTab = tab === 'resolved' ? isFinalizado : !isFinalizado;
+
+                if (!shouldShowInCurrentTab) {
+                    return prev.filter(c => c.id !== data.id && c.conversation_id !== data.conversation_id);
+                }
+
+                if (idx !== -1) {
+                    nextList[idx] = {
+                        ...nextList[idx],
+                        ...mappedConv
+                    };
+                } else {
+                    nextList.push(mappedConv);
+                }
+
+                return dedupeConversations(nextList);
+            });
+
+            setSelected((current: any) => {
+                if (current && (current.id === data.id || current.conversation_id === data.conversation_id)) {
+                    return {
+                        ...current,
+                        bot_paused: data.bot_paused ?? (!data.botActive),
+                        assigned_staff: data.assigned_staff || data.assignedUserId,
+                        assigned_name: data.assigned_name || data.assignedUserName,
+                        status: data.status,
+                        _ticket: data._ticket || data
+                    };
+                }
+                return current;
+            });
+        });
+
+        return () => {
+            console.log('Disconnecting WebSocket client from /whatsapp namespace');
+            socket.off('new_message');
+            socket.off('conversation_update');
+            socket.disconnect();
+        };
+    }, [tab]);
+
+    useEffect(() => { 
+        endRef.current?.scrollIntoView({ behavior: 'smooth' }); 
+    }, [messages]);
+
+    const handleEditMessage = async (messageId: string, newText: string) => {
+        if (!selected) return;
+        try {
+            await api.post(`/whatsapp/tickets/${selected.id}/messages/${messageId}/edit`, { content: newText });
+            setEditingMessageId(null);
+            setEditInputText('');
+            fetchMessages(selected.id);
+        } catch (err: any) {
+            console.error('Erro ao editar mensagem', err);
+            const errorMsg = err.response?.data?.message || err.message || 'Erro desconhecido';
+            alert(`Erro ao editar mensagem: ${errorMsg}`);
+        }
+    };
+
+    const handleDeleteMessage = async (messageId: string) => {
+        if (!selected) return;
+        try {
+            await api.delete(`/whatsapp/tickets/${selected.id}/messages/${messageId}`);
+            setDeletingMessageId(null);
+            fetchMessages(selected.id);
+        } catch (err: any) {
+            console.error('Erro ao excluir mensagem', err);
+            const errorMsg = err.response?.data?.message || err.message || 'Erro desconhecido';
+            alert(`Erro ao excluir mensagem: ${errorMsg}`);
+        }
+    };
+
+    const handleCopyText = async (msg: any) => {
+        if (!msg.content) return;
+        try {
+            await navigator.clipboard.writeText(msg.content);
+            setCopiedMessageId(msg.id);
+            setTimeout(() => setCopiedMessageId(null), 2000);
+        } catch (err) {
+            console.error('Erro ao copiar texto', err);
+        }
+    };
+
+    useEffect(() => {
+        const handleCloseMenu = () => {
+            setContextMenuMsg(null);
+            setContextMenuCoords(null);
+        };
+        window.addEventListener('click', handleCloseMenu);
+        window.addEventListener('scroll', handleCloseMenu);
+        return () => {
+            window.removeEventListener('click', handleCloseMenu);
+            window.removeEventListener('scroll', handleCloseMenu);
+        };
+    }, []);
+
+    const handleSend = async () => {
+        if (!input.trim() || !selected || sendingRef.current) return;
+        const messageContent = input.trim();
+        sendingRef.current = true;
+        setSending(true);
+        setInput('');
+        setInputResetKey(key => key + 1);
+        
+        const tempId = `temp_${Date.now()}`;
+        const optimisticMsg = {
+            id: tempId,
+            content: messageContent,
+            direction: 'out',
+            status: 'pending',
+            created_at: new Date().toISOString(),
+            senderType: 'user',
+        };
+        
+        setMessages(prev => [...prev, optimisticMsg]);
+        setConversations(prev => dedupeConversations(prev.map(c => c.id === selected.id ? { ...c, last_message: messageContent, last_message_time: new Date().toISOString() } : c)));
+
+        try {
+            const res = await api.post(`/whatsapp/tickets/${selected.id}/messages`, { content: messageContent });
+            setMessages(prev => prev.map(m => m.id === tempId ? res.data : m));
+        } catch {
+            setMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
+        } finally {
+            sendingRef.current = false;
+            setSending(false);
+        }
+    };
+
+    const handleCloseConversation = async () => {
+        if (!selected || resolving) return;
+        setResolving(true);
+        try {
+            await api.post(`/whatsapp/tickets/${selected.id}/close`);
+            setSelected(null);
+            fetchConversations();
+        } catch { /* silencioso */ }
+        finally { setResolving(false); }
+    };
+
+    const handleToggleBot = async () => {
+        if (!selected || botToggling) return;
+        setBotToggling(true);
+        try {
+            const res = await api.post(`/whatsapp/conversations/${selected.conversation_id || selected.id}/toggle-bot`);
+            setSelected((prev: any) => ({ ...prev, bot_paused: !prev.bot_paused }));
+            fetchConversations();
+        } catch { /* silencioso */ }
+        finally { setBotToggling(false); };
+    };
+
+    const handleConnectionsClick = () => {
+        if (hasConnectionsPermission) {
+            router.push('/modules/whatsapp/pages/connection');
+        } else {
+            toast({
+                title: 'Acesso Restrito',
+                description: 'Você não tem permissão de administrador para gerenciar as conexões.',
+                variant: 'destructive'
+            });
+        }
+    };
+
+    const handleAssignTicket = async () => {
+        if (!selected) return;
+        try {
+            await api.post(`/whatsapp/tickets/${selected.id}/assign`);
+            // Update selected locally or refetch
+            setSelected((prev: any) => ({ ...prev, assigned_staff: currentUser?.id, assigned_name: currentUser?.name }));
+            fetchConversations();
+        } catch (err) { console.error('Erro ao assumir ticket', err); }
+    };
+
+    const handleTriggerAttachment = () => {
+        fileInputRef.current?.click();
+    };
+
+    const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file || !selected) return;
+
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('caption', '');
+
+        try {
+            const res = await api.post(`/whatsapp/messages/send-media/${selected.id}`, formData, {
+                headers: {
+                    'Content-Type': 'multipart/form-data'
+                }
+            });
+
+            // Append message to state
+            setMessages(prev => [...prev, res.data]);
+
+            // Update last message in the conversation preview locally
+            const fileTypeLabel = file.type.startsWith('image/')
+                ? 'Imagem'
+                : file.type.startsWith('video/')
+                    ? 'Vídeo'
+                    : file.type.startsWith('audio/')
+                        ? 'Áudio'
+                        : 'Documento';
+
+            setConversations(prev => dedupeConversations(prev.map(c =>
+                c.id === selected.id
+                    ? { ...c, last_message: `[${fileTypeLabel}]`, last_message_time: new Date().toISOString() }
+                    : c
+            )));
+        } catch (error) {
+            console.error('Erro ao enviar arquivo:', error);
+        }
+    };
+
+    // Filter logic
+    const isMatchFilters = (c: any, targetTab: 'pendentes' | 'atendendo' | 'fechados') => {
+        // First filter by main tab
+        const status = c.status;
+        if (targetTab === 'pendentes') {
+            if (!['PENDENTE', 'BOT', 'AGUARDANDO_SETOR'].includes(status)) return false;
+        } else if (targetTab === 'atendendo') {
+            if (!['EM_ATENDIMENTO', 'AGUARDANDO_CLIENTE'].includes(status)) return false;
+            
+            if (atendendoSubFilter === 'aguardando_cliente' && status !== 'AGUARDANDO_CLIENTE') return false;
+            
+            if (atendendoSubFilter === 'sem_resposta') {
+                const isSemResposta = (status === 'EM_ATENDIMENTO' && c.last_message_time && new Date().getTime() - new Date(c.last_message_time).getTime() > 10 * 60000);
+                if (!isSemResposta) return false;
+            }
+            if (atendendoSubFilter === 'sla_vencido') {
+                const isSlaVencido = c.slaDueAt && new Date(c.slaDueAt) < new Date();
+                if (!isSlaVencido) return false;
+            }
+        } else if (targetTab === 'fechados') {
+            if (status !== 'FINALIZADO') return false;
+        }
+
+        const assignedStaffId = c.assigned_staff || c.assignedTo;
+        if (filterType === 'mine' && targetTab !== 'pendentes') {
+            if (assignedStaffId !== currentUser?.id) return false;
+        }
+
+        // Filter: include groups?
+        if (!includeGroups) {
+            if (c.is_group || c.isGroup) return false;
+        }
+
+        // Filter: selected queues?
+        if (selectedQueues.length > 0 && c.department_id) {
+            if (!selectedQueues.includes(String(c.department_id))) return false;
+        }
+        
+        return true;
+    };
+
+    const filtered = conversations.filter(c => {
+        const matchesSearch = (c.contact_name || c.contactName || '').toLowerCase().includes(search.toLowerCase()) ||
+                              (c.contact_phone || c.contactPhone || '').includes(search);
+        
+        if (!matchesSearch) return false;
+        return isMatchFilters(c, tab);
+    });
+
+    const isGroupSelected = selected?.is_group || selected?.isGroup;
+    const realTicketNumber = selected?.ticket_number || selected?.ticketNumber;
+    const chatTimeline = buildChatTimeline(messages, Boolean(isGroupSelected), realTicketNumber);
+
+    return (
+        <div className="flex h-[calc(100vh-64px)] overflow-hidden rounded-t-2xl border-t border-x border-slate-200/80 bg-gradient-to-br from-slate-50 via-white to-slate-50 shadow-xl dark:border-slate-800/80 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 transition-all duration-300 relative">
+            <WhatsappDevTerminal />
+            {/* Custom Premium Styles */}
+            {/* eslint-disable-next-line react/no-unknown-property */}
+            <style jsx global>{`
+                .premium-glass {
+                    background: rgba(255, 255, 255, 0.45);
+                    backdrop-filter: blur(20px);
+                    -webkit-backdrop-filter: blur(20px);
+                }
+                .dark .premium-glass {
+                    background: rgba(15, 23, 42, 0.45);
+                    backdrop-filter: blur(20px);
+                    -webkit-backdrop-filter: blur(20px);
+                }
+                .scrollbar-premium::-webkit-scrollbar {
+                    width: 5px;
+                    height: 5px;
+                }
+                .scrollbar-premium::-webkit-scrollbar-track {
+                    background: transparent;
+                }
+                .scrollbar-premium::-webkit-scrollbar-thumb {
+                    background: rgba(148, 163, 184, 0.3);
+                    border-radius: 99px;
+                }
+                .scrollbar-premium::-webkit-scrollbar-thumb:hover {
+                    background: rgba(148, 163, 184, 0.5);
+                }
+                @keyframes message-pop {
+                    from { opacity: 0; transform: scale(0.95) translateY(5px); }
+                    to { opacity: 1; transform: scale(1) translateY(0); }
+                }
+                .animate-message {
+                    animation: message-pop 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+                }
+            `}</style>
+
+            {/* Sidebar */}
+            <div 
+                ref={sidebarRef}
+                style={{ width: sidebarWidth }}
+                className="flex flex-col border-r border-slate-200/80 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/30 flex-shrink-0"
+            >
+                {/* Sidebar Header */}
+                <div className="p-4 border-b border-slate-200/80 dark:border-slate-800/80 space-y-2 bg-white/40 dark:bg-slate-950/20 backdrop-blur-md">
+                    {/* Header Top: Title & Sparkles */}
+                    <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                            <div className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                <MessageCircle className="h-5 w-5" />
+                            </div>
+                            <span className="font-bold text-lg bg-gradient-to-r from-slate-900 to-slate-700 dark:from-white dark:to-slate-300 bg-clip-text text-transparent">
+                                Atendimentos
+                            </span>
+                            <button
+                                onClick={() => window.dispatchEvent(new CustomEvent('toggle-whatsapp-terminal'))}
+                                className="ml-2 p-1.5 rounded-full text-slate-400 hover:text-green-500 hover:bg-green-500/10 transition-colors"
+                                title="Abrir Terminal de Dev (Ctrl+Alt+T)"
+                            >
+                                <Terminal className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <div className="relative group">
+                            <span className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-slate-400 hover:text-slate-600">
+                                <Sparkles className="h-4 w-4 text-amber-500 animate-pulse" />
+                            </span>
+                            <div className="absolute right-0 top-full mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none transition-all duration-200 border border-slate-800">
+                                Sistema Inteligente Ativo
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Tab Navigation */}
+                    <div className="flex gap-1 bg-slate-200/50 dark:bg-slate-800/60 rounded-xl p-1 relative border border-slate-100 dark:border-slate-800/30">
+                        {(['pendentes', 'atendendo', 'fechados'] as const).map(t => (
+                            <button
+                                key={t}
+                                onClick={() => setTab(t)}
+                                className={`group relative flex-1 py-2 text-xs font-semibold rounded-lg transition-all duration-300 flex items-center justify-center gap-2 ${
+                                    tab === t
+                                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm border border-slate-200/30 dark:border-slate-800/50'
+                                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                            >
+                                {t === 'pendentes' ? 'Pendentes' : t === 'atendendo' ? 'Atendendo' : 'Fechados'}
+                                {t === 'pendentes' && (
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] ${tab === t ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400' : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
+                                        {conversations.filter(c => isMatchFilters(c, 'pendentes')).length}
+                                    </span>
+                                )}
+                                {t === 'atendendo' && (
+                                    <span className={`px-1.5 py-0.5 rounded text-[10px] ${tab === t ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-400' : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'}`}>
+                                        {conversations.filter(c => isMatchFilters(c, 'atendendo')).length}
+                                    </span>
+                                )}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Subfilter for "Atendendo" tab */}
+                    {tab === 'atendendo' && (
+                        <div className="flex gap-1 bg-slate-200/30 dark:bg-slate-800/40 rounded-lg p-1 border border-slate-100 dark:border-slate-800/20 flex-wrap">
+                            {(['todos', 'aguardando_cliente', 'sem_resposta', 'sla_vencido'] as const).map(t => (
+                                <button
+                                    key={t}
+                                    onClick={() => setAtendendoSubFilter(t)}
+                                    className={`flex-1 min-w-[60px] py-1 text-[10px] font-semibold rounded-md transition-all duration-200 ${
+                                        atendendoSubFilter === t
+                                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm border border-slate-200/50 dark:border-slate-700/50'
+                                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-300'
+                                    }`}
+                                >
+                                    {t === 'todos' ? 'Todos' : t === 'aguardando_cliente' ? 'Aguardando cliente' : t === 'sem_resposta' ? 'Sem resposta' : 'SLA vencido'}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    {/* Collapsible Search and Filters bar */}
+                    <div className="relative flex items-center justify-between gap-2 h-9 overflow-hidden">
+                        {!searchExpanded ? (
+                            <>
+                                {/* All Filters in One Row */}
+                                <div className="flex items-center gap-1 flex-1 transition-all duration-300 ease-out">
+                                    {/* Todos */}
+                                    <div className="relative group">
+                                        <button 
+                                            onClick={() => setFilterType('all')}
+                                            className={`px-2 py-1 text-[10px] font-semibold rounded-lg border transition-all duration-200 ${
+                                                filterType === 'all' 
+                                                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-transparent shadow-sm' 
+                                                    : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            Todos
+                                        </button>
+                                        <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                            Visualizar todos os chats
+                                        </div>
+                                    </div>
+
+                                    {/* Meus */}
+                                    <div className="relative group">
+                                        <button 
+                                            onClick={() => setFilterType('mine')}
+                                            className={`px-2 py-1 text-[10px] font-semibold rounded-lg border transition-all duration-200 flex items-center gap-1 ${
+                                                filterType === 'mine' 
+                                                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 border-transparent shadow-sm' 
+                                                    : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-50'
+                                            }`}
+                                        >
+                                            <UserCheck className="h-3 w-3" />
+                                            Meus
+                                        </button>
+                                        <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                            Chats atribuídos a você
+                                        </div>
+                                    </div>
+
+                                    {/* Grupos Toggle */}
+                                    {tab !== 'fechados' && (
+                                        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-900 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-800">
+                                            <Label htmlFor="include-groups" className="text-[10px] font-medium text-slate-700 dark:text-slate-300">
+                                                Grupos
+                                            </Label>
+                                            <Switch
+                                                id="include-groups"
+                                                checked={includeGroups}
+                                                onCheckedChange={setIncludeGroups}
+                                                className="h-4 w-7"
+                                            />
+                                        </div>
+                                    )}
+
+                                    <Dialog open={queueModalOpen} onOpenChange={setQueueModalOpen}>
+                                        <DialogTrigger asChild>
+                                            <button 
+                                                className="px-2 py-1 text-[10px] font-semibold rounded-lg border bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-300 transition-all"
+                                            >
+                                                Filas {selectedQueues.length > 0 ? `(${selectedQueues.length})` : ''}
+                                            </button>
+                                        </DialogTrigger>
+                                        <DialogContent>
+                                            <DialogHeader>
+                                                <DialogTitle>Selecionar Filas</DialogTitle>
+                                                <DialogDescription>
+                                                    Escolha quais filas devem aparecer na listagem.
+                                                </DialogDescription>
+                                            </DialogHeader>
+                                            <div className="py-2">
+                                                <Input 
+                                                    placeholder="Buscar fila..." 
+                                                    value={queueSearch}
+                                                    onChange={(e) => setQueueSearch(e.target.value)}
+                                                    className="mb-4 h-8 text-xs"
+                                                />
+                                                <div className="flex gap-2 mb-2">
+                                                    <Button size="sm" variant="outline" className="text-xs h-7" onClick={() => setSelectedQueues(queues.map(q => String(q.id)))}>Selecionar Todas</Button>
+                                                    <Button size="sm" variant="outline" className="text-xs h-7" onClick={() => setSelectedQueues([])}>Desmarcar Todas</Button>
+                                                </div>
+                                                <div className="grid gap-2 max-h-[300px] overflow-y-auto pr-2 scrollbar-premium">
+                                                    {queues.filter(q => (q.name || '').toLowerCase().includes(queueSearch.toLowerCase())).map(queue => (
+                                                        <div key={queue.id} className="flex items-center gap-2">
+                                                            <Checkbox
+                                                                id={`queue-${queue.id}`}
+                                                                checked={selectedQueues.includes(String(queue.id))}
+                                                                onCheckedChange={(checked) => {
+                                                                    if (checked) {
+                                                                        setSelectedQueues([...selectedQueues, String(queue.id)]);
+                                                                    } else {
+                                                                        setSelectedQueues(selectedQueues.filter(id => id !== String(queue.id)));
+                                                                    }
+                                                                }}
+                                                            />
+                                                            <Label
+                                                                htmlFor={`queue-${queue.id}`}
+                                                                className="text-sm font-medium leading-none cursor-pointer"
+                                                            >
+                                                                {queue.name}
+                                                            </Label>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        </DialogContent>
+                                    </Dialog>
+                                </div>
+
+                                {/* Magnifying Glass Button */}
+                                <div className="relative group">
+                                    <button 
+                                        onClick={() => setSearchExpanded(true)}
+                                        className="h-8 w-8 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors shadow-sm text-slate-500 hover:text-slate-700"
+                                    >
+                                        <Search className="h-4 w-4" />
+                                    </button>
+                                    <div className="absolute top-full right-0 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                        Pesquisar contatos
+                                    </div>
+                                </div>
+                            </>
+                        ) : (
+                            /* Expanded Search Input Box */
+                            <div className="flex items-center gap-1 flex-1 w-full animate-message">
+                                <button 
+                                    onClick={() => { setSearchExpanded(false); setSearch(''); }}
+                                    className="h-8 w-8 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                                >
+                                    <ArrowLeft className="h-4 w-4" />
+                                </button>
+                                <div className="relative flex-1">
+                                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                                    <Input 
+                                        value={search} 
+                                        onChange={e => setSearch(e.target.value)} 
+                                        placeholder="Pesquise por nome ou número..." 
+                                        className="pl-8 pr-7 h-8 text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg shadow-inner focus-visible:ring-1 focus-visible:ring-emerald-500"
+                                        autoFocus
+                                    />
+                                    {search && (
+                                        <button 
+                                            onClick={() => setSearch('')}
+                                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                                        >
+                                            <X className="h-3 w-3" />
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+
+                </div>
+
+                {/* Conversation List */}
+                <div className="flex-1 overflow-y-auto scrollbar-premium p-2 space-y-1">
+                    {loading ? (
+                        <div className="flex flex-col items-center justify-center h-48 space-y-2">
+                            <Loader2 className="h-6 w-6 animate-spin text-emerald-500" />
+                            <span className="text-xs text-slate-400 font-medium">Buscando conversas...</span>
+                        </div>
+                    ) : filtered.length === 0 ? (
+                        <div className="flex flex-col items-center justify-center h-48 text-slate-400/80 p-4 text-center">
+                            <div className="p-3 bg-slate-100 dark:bg-slate-900 rounded-2xl mb-2 text-slate-300 dark:text-slate-700">
+                                <MessageSquare className="h-8 w-8" />
+                            </div>
+                            <p className="text-xs font-semibold">Nenhuma conversa encontrada</p>
+                            <p className="text-[10px] text-slate-400 mt-1">Experimente mudar o filtro ou termo de busca.</p>
+                        </div>
+                    ) : filtered.map(conv => {
+                        const isSelected = selected?.id === conv.id;
+                        const hasUnread = conv.unreadCount > 0 || conv.unread_count > 0;
+                        const unread = conv.unreadCount || conv.unread_count || 0;
+                        const lastMsg = conv.last_message || conv.lastMessage;
+                        const lastTime = conv.last_message_time || conv.lastMessageTime;
+
+                        return (
+                            <div 
+                                key={conv.id} 
+                                onClick={async () => {
+                                    if (selected?.is_group && selected?.conversation_id && socketRef.current) {
+                                        socketRef.current.emit('leave_group_room', { conversationId: selected.conversation_id });
+                                    }
+                                    
+                                    if (conv.status === 'PENDENTE') {
+                                        try {
+                                            const res = await fetch(`/api/whatsapp/tickets/${conv.id}/assign`, {
+                                                method: 'POST',
+                                                headers: {
+                                                    'Authorization': `Bearer ${localStorage.getItem('token')}`
+                                                }
+                                            });
+                                            if (res.ok) {
+                                                toast({
+                                                    title: 'Ticket assumido',
+                                                    description: 'O atendimento foi atribuído a você.',
+                                                });
+                                                setTab('atendendo');
+                                            }
+                                        } catch (err) {
+                                            console.error(err);
+                                        }
+                                    }
+
+                                    setSelected(conv);
+                                    if (conv.is_group && conv.conversation_id && socketRef.current) {
+                                        socketRef.current.emit('join_group_room', { conversationId: conv.conversation_id });
+                                    }
+                                }}
+                                className={`flex items-center gap-2 p-2 rounded-xl cursor-pointer border border-slate-200 dark:border-slate-700 transition-all duration-300 relative select-none ${
+                                    isSelected 
+                                        ? 'bg-gradient-to-r from-emerald-500/10 to-teal-500/5 dark:from-emerald-500/15 dark:to-teal-500/5 border-emerald-500/30 dark:border-emerald-500/40 shadow-sm scale-[0.99] translate-x-0.5' 
+                                        : 'bg-white dark:bg-slate-900 hover:bg-slate-100/70 dark:hover:bg-slate-800/40 hover:scale-[0.99]'
+                                }`}
+                            >
+                                {/* Active Indicator Ring */}
+                                {isSelected && (
+                                    <div 
+                                        className="absolute left-0 top-3 bottom-3 w-1 rounded-r-md"
+                                        style={{ 
+                                            backgroundColor: connections.find(s => s.id === conv.session_id)?.color || '#4F46E5' 
+                                        }}
+                                    />
+                                )}
+
+                                {/* Profile Picture / Avatar */}
+                                <div 
+                                    className="relative flex-shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        const rawPhone = getConversationPhone(conv);
+                                        handleOpenContactSidebar({
+                                            id: conv.id,
+                                            name: conv.contact_name || conv.contactName || 'Sem nome',
+                                            phone: rawPhone,
+                                            profilePicture: avatarMapRef.current.get(conv.contact_id) || conv.profile_picture || conv.profilePicture,
+                                            nomeExibicao: conv.contact_name || conv.contactName || rawPhone,
+                                            phoneFormatted: normalizePhoneNumber(rawPhone),
+                                            lastInteraction: getConversationTimestamp(conv),
+                                            ticketNumber: conv.ticket_number || conv.ticketNumber,
+                                            ticketStatus: conv.status || 'open',
+                                            attendant: conv.user_name || conv.userName || 'Nao atribuido'
+                                        });
+                                    }}
+                                    title="Clique para ver detalhes do contato"
+                                >
+                                    <div className={`h-9 w-9 rounded-full flex items-center justify-center border transition-transform duration-300 font-bold text-white text-sm ${
+                                        isSelected ? 'border-emerald-400 scale-105' : 'border-slate-200 dark:border-slate-800'
+                                    } bg-slate-500 dark:bg-slate-700 overflow-hidden shadow-sm`}>
+                                        {(() => {
+                                            const name = conv.contact_name || conv.contactName || '';
+                                            const phone = normalizePhoneNumber(getConversationPhone(conv));
+                                            const displayName = name || phone;
+                                            const initial = displayName.charAt(0).toUpperCase();
+                                            
+                                            if (avatarMapRef.current.get(conv.contact_id) || conv.profile_picture || conv.profilePicture) {
+                                                return (
+                                                    <img 
+                                                        src={getMediaUrl(avatarMapRef.current.get(conv.contact_id) || conv.profile_picture || conv.profilePicture)} 
+                                                        className="h-full w-full object-cover" 
+                                                        alt="" 
+                                                        onError={(e) => {
+                                                            const img = e.target as HTMLImageElement;
+                                                            img.style.display = 'none';
+                                                            const parent = img.parentElement;
+                                                            if (parent) {
+                                                                parent.innerHTML = initial;
+                                                            }
+                                                        }}
+                                                    />
+                                                );
+                                            } else {
+                                                return initial;
+                                            }
+                                        })()}
+                                    </div>
+                                    {/* Unread dot / badge */}
+                                    {hasUnread && (
+                                        <span className="absolute -top-1 -right-1 h-5 w-5 rounded-full bg-gradient-to-br from-emerald-500 to-teal-600 text-white text-[10px] font-bold flex items-center justify-center shadow-md animate-bounce">
+                                            {unread}
+                                        </span>
+                                    )}
+                                </div>
+
+                                {/* Details info */}
+                                <div className="flex-1 min-w-0">
+                                    <div className="flex justify-between items-start mb-0.5">
+                                        <span className={`text-sm font-semibold truncate flex items-center gap-1 ${
+                                            isSelected ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-300'
+                                        }`}>
+                                            {conv.is_group && (
+                                                <span className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-[8px] font-bold bg-violet-500/10 text-violet-600 dark:text-violet-400 border border-violet-500/20 flex-shrink-0">
+                                                    <Users className="h-2 w-2" />
+                                                    GRUPO
+                                                </span>
+                                            )}
+                                            {conv.contact_name || conv.contactName || normalizePhoneNumber(getConversationPhone(conv))}
+                                        </span>
+                                        <div className="flex flex-col items-end gap-1">
+                                            <span className="text-[10px] text-slate-400 font-medium whitespace-nowrap">
+                                                {safeFormat(lastTime, 'HH:mm')}
+                                            </span>
+                                            {/* Bot status tag */}
+                                            {conv.bot_paused === false && (
+                                                <span className="px-1.5 py-0.5 rounded text-[8px] font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center gap-0.5 flex-shrink-0 border border-blue-500/10">
+                                                    <Bot className="h-2 w-2" />
+                                                    BOT
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="mb-0.5">
+                                        <div className={`text-xs truncate ${
+                                            hasUnread ? 'text-slate-900 dark:text-white font-bold' : 'text-slate-400 dark:text-slate-500'
+                                        }`}>
+                                            {lastMsg ? formatWhatsAppText(lastMsg) : 'Sem mensagens...'}
+                                        </div>
+                                    </div>
+                                    {/* Small line with connection, queue and attendant info */}
+                                    <div className="flex flex-wrap gap-1 items-center">
+                                        {/* Connection name */}
+                                        {(() => {
+                                            const session = connections.find(s => s.id === conv.session_id);
+                                            return session ? (
+                                                <span 
+                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium flex-shrink-0 text-white"
+                                                    style={{ 
+                                                        backgroundColor: session.color || '#4F46E5'
+                                                    }}
+                                                >
+                                                    <span 
+                                                        className="w-1.5 h-1.5 rounded-full bg-white/50"
+                                                    />
+                                                    {session.name}
+                                                </span>
+                                            ) : null;
+                                        })()}
+                                        {/* Queue name */}
+                                        {(() => {
+                                            const queue = queues.find(q => q.id === conv.department_id);
+                                            const queueName = queue ? queue.name : 'sem fila';
+                                            const queueColor = queue?.color || '#64748B';
+                                            
+                                            return (
+                                                <span 
+                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium flex-shrink-0 text-white"
+                                                    style={{ 
+                                                        backgroundColor: queueColor
+                                                    }}
+                                                >
+                                                    {queueName}
+                                                </span>
+                                            );
+                                        })()}
+                                        {/* Attendant name */}
+                                        {conv.assigned_name && (
+                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[9px] font-medium bg-black dark:bg-white text-white dark:text-black flex-shrink-0">
+                                                {conv.assigned_name}
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+
+                {/* Rodapé de Conexões */}
+                <div 
+                    onClick={handleConnectionsClick}
+                    className={`p-3.5 border-t border-slate-200/60 dark:border-slate-800/60 bg-white/40 dark:bg-slate-950/20 backdrop-blur-md flex items-center justify-between transition-all duration-300 select-none ${
+                        hasConnectionsPermission 
+                            ? 'cursor-pointer hover:bg-slate-100/50 dark:hover:bg-slate-900/30' 
+                            : 'cursor-not-allowed'
+                    }`}
+                >
+                    <div className="flex items-center gap-2 min-w-0">
+                        <div className="p-1.5 rounded-lg bg-emerald-500/10 dark:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400">
+                            <Radio className="h-4 w-4" />
+                        </div>
+                        <span className="text-xs font-bold text-slate-700 dark:text-slate-300 truncate">
+                            Conexões
+                        </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 overflow-x-auto scrollbar-none py-0.5 px-1 max-w-[60%]">
+                        {connections.length === 0 ? (
+                            <span className="text-[10px] text-slate-400 dark:text-slate-500 italic whitespace-nowrap">
+                                Sem conexões
+                            </span>
+                        ) : (
+                            connections.map(conn => {
+                                const isConnected = conn.status === 'connected';
+                                
+                                return (
+                                    <div 
+                                        key={conn.id} 
+                                        title={`${conn.name || 'WhatsApp'} (${isConnected ? 'Ativo' : 'Inativo'})`}
+                                        className="relative flex items-center flex-shrink-0 cursor-pointer p-0.5"
+                                    >
+                                        {/* Ícone do WhatsApp (MessageCircle) estático */}
+                                        <MessageCircle 
+                                            className={`h-5 w-5 transition-all duration-200 ${
+                                                isConnected 
+                                                    ? 'text-emerald-500 hover:scale-110' 
+                                                    : 'text-slate-400 dark:text-slate-600 hover:scale-110'
+                                            }`} 
+                                        />
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
+                </div>
+            </div>
+
+            {/* Resizable Divider Handle */}
+            <div 
+                onMouseDown={startResizing}
+                className={`w-[4px] hover:w-[6px] bg-slate-200/60 dark:bg-slate-800/80 hover:bg-emerald-500/80 dark:hover:bg-emerald-400/80 cursor-col-resize transition-all duration-200 flex-shrink-0 relative group ${
+                    isResizing ? 'bg-emerald-500 dark:bg-emerald-400 w-[6px]' : ''
+                }`}
+            >
+                <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[3px] h-10 rounded-full bg-slate-400/40 dark:bg-slate-600/40 group-hover:bg-emerald-100 transition-colors duration-200 ${
+                    isResizing ? 'bg-emerald-100' : ''
+                }`} />
+            </div>
+
+            {/* Chat Content Window Area */}
+            {selected ? (
+                <div className="flex-1 flex flex-col bg-slate-50/20 dark:bg-slate-950/10">
+                    {/* Header */}
+                    <div className="p-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between bg-white/70 dark:bg-slate-950/40 backdrop-blur-md shadow-sm z-10">
+                        {/* Profile Info */}
+                        <div className="flex items-center gap-3">
+                            <div className="h-10 w-10 rounded-full bg-slate-500 dark:bg-slate-700 flex items-center justify-center border border-slate-200 dark:border-slate-800 overflow-hidden shadow-sm font-bold text-white text-lg">
+                                {(() => {
+                                    const name = selected.contact_name || selected.contactName || '';
+                                    const phone = normalizePhoneNumber(getConversationPhone(selected));
+                                    const displayName = name || phone;
+                                    const initial = displayName.charAt(0).toUpperCase();
+                                    
+                                    if (selected.profile_picture || selected.profilePicture) {
+                                        return (
+                                            <img 
+                                                src={getMediaUrl(selected.profile_picture || selected.profilePicture)} 
+                                                className="h-full w-full object-cover" 
+                                                alt="" 
+                                                onError={(e) => {
+                                                    const img = e.target as HTMLImageElement;
+                                                    img.style.display = 'none';
+                                                    const parent = img.parentElement;
+                                                    if (parent) {
+                                                        parent.innerHTML = initial;
+                                                    }
+                                                }}
+                                            />
+                                        );
+                                    } else {
+                                        return initial;
+                                    }
+                                })()}
+                            </div>
+                            <div>
+                                <p className="font-bold text-slate-800 dark:text-white text-sm">
+                                    {selected.contact_name || selected.contactName || normalizePhoneNumber(getConversationPhone(selected))}
+                                </p>
+                                <p className="text-xs text-slate-400 font-medium flex items-center gap-1.5 mt-0.5">
+                                    <Phone className="h-3 w-3 text-slate-300" />
+                                    {normalizePhoneNumber(getConversationPhone(selected))}
+                                </p>
+                            </div>
+                        </div>
+
+                        {/* Interactive Header Actions with Hover Tooltips */}
+                        <div className="flex items-center gap-2">
+                            {/* Bot Active/Paused Trigger Button */}
+                            <div className="relative group">
+                                <button 
+                                    onClick={handleToggleBot}
+                                    disabled={botToggling}
+                                    className={`p-2 rounded-xl border transition-all duration-300 flex items-center justify-center shadow-sm ${
+                                        selected.bot_paused 
+                                            ? 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-600' 
+                                            : 'bg-blue-500/10 border-blue-500/20 text-blue-600 dark:text-blue-400 hover:bg-blue-500/20'
+                                    }`}
+                                >
+                                    {botToggling ? (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                    ) : (
+                                        <Bot className="h-4 w-4" />
+                                    )}
+                                </button>
+                                <div className="absolute top-full right-0 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                    {selected.bot_paused ? 'Ativar Robô para esta conversa' : 'Pausar Robô temporariamente'}
+                                </div>
+                            </div>
+
+                            {/* Assumir Ticket Button */}
+                            {selected.status === 'open' && !selected.assigned_staff && (
+                                <div className="relative group">
+                                    <button 
+                                        onClick={handleAssignTicket}
+                                        className="h-8 px-3 rounded-xl bg-gradient-to-br from-indigo-500 to-blue-600 text-white hover:shadow-indigo-500/20 hover:shadow-md transition-all duration-300 font-semibold text-xs flex items-center gap-1.5 border border-indigo-400/20 shadow-sm"
+                                    >
+                                        <UserCheck className="h-3.5 w-3.5" />
+                                        Assumir
+                                    </button>
+                                    <div className="absolute top-full right-0 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                        Assumir este atendimento
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Finalize/Close Conversation Button */}
+                            {selected.status !== 'FINALIZADO' && (
+                                <div className="relative group">
+                                    <button 
+                                        onClick={handleCloseConversation}
+                                        disabled={resolving}
+                                        className="h-8 px-3 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white hover:shadow-emerald-500/20 hover:shadow-md transition-all duration-300 font-semibold text-xs flex items-center gap-1.5 border border-emerald-400/20 shadow-sm"
+                                    >
+                                        {resolving ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                            <Check className="h-3.5 w-3.5" />
+                                        )}
+                                        Resolver
+                                    </button>
+                                    <div className="absolute top-full right-0 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                        Finalizar e fechar atendimento
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Ver Detalhes do Contato */}
+                            <div className="relative group">
+                                <button 
+                                    onClick={() => {
+                                        if (selected) {
+                                            const rawPhone = getConversationPhone(selected);
+                                            handleOpenContactSidebar({
+                                                id: selected.id,
+                                                name: selected.contact_name || selected.contactName || 'Sem nome',
+                                                phone: rawPhone,
+                                                profilePicture: selected.profile_picture || selected.profilePicture,
+                                                nomeExibicao: selected.contact_name || selected.contactName || rawPhone,
+                                                phoneFormatted: normalizePhoneNumber(rawPhone),
+                                                lastInteraction: getConversationTimestamp(selected),
+                                                ticketNumber: selected.ticket_number || selected.ticketNumber,
+                                                ticketStatus: selected.status || 'open',
+                                                attendant: selected.user_name || selected.userName || 'Nao atribuido'
+                                            });
+                                        }
+                                    }}
+                                    className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors"
+                                >
+                                    <User className="h-4 w-4" />
+                                </button>
+                                <div className="absolute top-full right-0 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                    Ver detalhes do contato
+                                </div>
+                            </div>
+
+                            {/* Quick Details Sidebar toggle mock */}
+                            <div className="relative group">
+                                <button className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-300 transition-colors">
+                                    <MoreVertical className="h-4 w-4" />
+                                </button>
+                                <div className="absolute top-full right-0 mt-2 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                    Mais opcoes
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Messages Scroll Area */}
+                    <div className="flex-1 overflow-y-auto p-6 space-y-4 scrollbar-premium bg-slate-100/20 dark:bg-slate-950/20">
+                        {messages.length === 0 ? (
+                            <div className="flex flex-col items-center justify-center h-full text-slate-400/60">
+                                <div className="p-4 rounded-3xl bg-slate-100 dark:bg-slate-900/60 mb-2 border border-slate-200/20">
+                                    <MessageSquare className="h-10 w-10 text-slate-300 dark:text-slate-700" />
+                                </div>
+                                <span className="text-xs font-semibold">Sem mensagens nesta conversa</span>
+                                <span className="text-[10px] text-slate-400 mt-1">Envie a primeira mensagem abaixo.</span>
+                            </div>
+                        ) : chatTimeline.map((item, i) => {
+                            if (item.kind !== 'message') {
+                                const isTicket = item.kind === 'ticket';
+                                const isClosed = item.kind === 'closed';
+                                const isEvent = item.kind === 'system_event';
+
+                                return (
+                                    <div key={item.id} className="flex items-center gap-3 py-1 select-none">
+                                        <div className={`h-px flex-1 ${
+                                            isClosed ? 'bg-rose-200 dark:bg-rose-900/70' : isEvent ? 'bg-indigo-200 dark:bg-indigo-900/70' : 'bg-slate-200 dark:bg-slate-800'
+                                        }`} />
+                                        <span className={`rounded-full border px-3 py-1 text-[10px] font-bold uppercase tracking-wide shadow-sm ${
+                                            isClosed
+                                                ? 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300'
+                                                : isTicket
+                                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300'
+                                                    : isEvent
+                                                        ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/70 dark:bg-indigo-950/40 dark:text-indigo-300'
+                                                        : 'border-slate-200 bg-white text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400'
+                                        }`}>
+                                            {item.label}
+                                        </span>
+                                        <div className={`h-px flex-1 ${
+                                            isClosed ? 'bg-rose-200 dark:bg-rose-900/70' : isEvent ? 'bg-indigo-200 dark:bg-indigo-900/70' : 'bg-slate-200 dark:bg-slate-800'
+                                        }`} />
+                                    </div>
+                                );
+                            }
+
+                            const msg = item.message;
+                            const isMe = msg.direction === 'out' || msg.is_from_me;
+                            const showParticipant = Boolean(selected?.is_group && !isMe);
+                            const participantName = msg.participant_name ||
+                                msg.participant_contact?.nome_exibicao ||
+                                normalizePhoneNumber(String(msg.participant_jid || ''));
+                            const participantPicture = msg.participant_profile_picture ||
+                                msg.participant_contact?.profile_picture;
+                            const participantInitial = (participantName || '?').charAt(0).toUpperCase();
+
+                            return (
+                                <div 
+                                    key={item.id || i}
+                                    className={`flex ${isMe ? 'justify-end' : 'justify-start'} animate-message`}
+                                >
+                                    {showParticipant && (
+                                        <div
+                                            className="mr-2 mt-1 h-8 w-8 flex-shrink-0 overflow-hidden rounded-full border border-slate-200 bg-slate-200 text-[11px] font-bold text-slate-600 shadow-sm dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300 flex items-center justify-center"
+                                            title={participantName || 'Participante'}
+                                        >
+                                            {participantPicture ? (
+                                                <img
+                                                    src={getMediaUrl(participantPicture)}
+                                                    className="h-full w-full object-cover"
+                                                    alt=""
+                                                    onError={(e) => {
+                                                        const img = e.target as HTMLImageElement;
+                                                        img.style.display = 'none';
+                                                        const parent = img.parentElement;
+                                                        if (parent) parent.textContent = participantInitial;
+                                                    }}
+                                                />
+                                            ) : (
+                                                participantInitial
+                                            )}
+                                        </div>
+                                    )}
+                                    <div 
+                                        onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            setContextMenuMsg(msg);
+                                            setContextMenuCoords({ x: e.clientX, y: e.clientY });
+                                        }}
+                                        className={`max-w-[70%] px-4 py-3 rounded-2xl text-sm shadow-sm relative group transition-all duration-300 ${
+                                            isMe 
+                                                ? 'bg-gradient-to-br from-emerald-500 to-teal-600 text-white rounded-tr-none shadow-emerald-500/10' 
+                                                : 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 rounded-tl-none border border-slate-200/50 dark:border-slate-800/80 shadow-slate-200/20'
+                                        } ${msg.is_deleted ? 'opacity-70 italic' : ''}`}
+                                    >
+                                        {/* Corner chevron trigger button */}
+                                        {!msg.is_deleted && (
+                                            <button
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    e.preventDefault();
+                                                    const rect = e.currentTarget.getBoundingClientRect();
+                                                    setContextMenuMsg(msg);
+                                                    setContextMenuCoords({ x: rect.left, y: rect.bottom });
+                                                }}
+                                                className={`absolute top-1 right-1 hidden group-hover:flex items-center justify-center p-0.5 rounded-full transition-all shadow-sm z-30 cursor-pointer border-0 ${
+                                                    isMe 
+                                                        ? 'bg-black/10 hover:bg-black/25 text-white/80 hover:text-white' 
+                                                        : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                                                }`}
+                                                title="Opções"
+                                            >
+                                                <ChevronDown className="h-3 w-3" />
+                                            </button>
+                                        )}
+
+                                        {/* Floating Actions Menu for outgoing messages */}
+                                        {isMe && !msg.is_deleted && editingMessageId !== msg.id && deletingMessageId !== msg.id && (
+                                            <div className="absolute right-full top-1/2 -translate-y-1/2 mr-2 hidden group-hover:flex items-center gap-1 bg-white dark:bg-slate-800 shadow-md border border-slate-200/50 dark:border-slate-700 p-1 rounded-xl z-20 animate-in fade-in slide-in-from-right-1 duration-200">
+                                                {(msg.type === 'conversation' || msg.type === 'extendedTextMessage') && (
+                                                    <button 
+                                                        onClick={() => {
+                                                            setEditingMessageId(msg.id);
+                                                            setEditInputText(msg.content || '');
+                                                        }} 
+                                                        className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition-colors" 
+                                                        title="Editar mensagem"
+                                                    >
+                                                        <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
+                                                <button 
+                                                    onClick={() => setDeletingMessageId(msg.id)} 
+                                                    className="p-1 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition-colors" 
+                                                    title="Apagar mensagem para todos"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        )}
+
+                                        {msg.is_forwarded && (
+                                            <div className="flex items-center gap-1 mb-1 text-[10px] font-bold opacity-80">
+                                                <Forward className="h-3 w-3" />
+                                                <span>Encaminhada</span>
+                                            </div>
+                                        )}
+                                        {showParticipant && participantName && (
+                                            <div className="mb-1 pr-5 text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
+                                                {participantName}
+                                            </div>
+                                        )}
+                                        {msg.location_data && (() => {
+                                            const loc = typeof msg.location_data === 'string' ? JSON.parse(msg.location_data) : msg.location_data;
+                                            return (
+                                                <div className="mb-2 p-3 bg-black/10 dark:bg-white/5 rounded-xl border border-black/5 dark:border-white/5">
+                                                    <div className="flex items-start gap-3">
+                                                        <div className="p-2 bg-emerald-500/20 rounded-full text-emerald-100">
+                                                            <MapPin className="h-5 w-5" />
+                                                        </div>
+                                                        <div className="flex-1">
+                                                            <div className="font-semibold text-xs mb-0.5">{loc.name || 'Localização'}</div>
+                                                            <div className="text-[10px] opacity-80 leading-tight mb-2">{loc.address || 'Ver no mapa'}</div>
+                                                            <a href={`https://maps.google.com/?q=${loc.latitude},${loc.longitude}`} target="_blank" rel="noopener noreferrer"
+                                                               className="text-[11px] font-bold bg-white/20 hover:bg-white/30 transition-colors px-3 py-1.5 rounded-lg inline-flex items-center gap-1">
+                                                                <ExternalLink className="h-3 w-3" /> Abrir Maps
+                                                            </a>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
+                                        {msg.media_url && !msg.is_deleted && (
+                                            <div className="mb-2 max-w-full overflow-hidden rounded-lg">
+                                                {msg.type === 'image' ? (
+                                                    <img 
+                                                        src={getMediaUrl(msg.media_url)} 
+                                                        alt={msg.media_filename || 'Imagem'} 
+                                                        className="max-h-60 w-full object-cover rounded-lg hover:scale-[1.02] transition-transform duration-300 cursor-pointer shadow-sm"
+                                                    />
+                                                ) : msg.type === 'video' ? (
+                                                    <video 
+                                                        src={getMediaUrl(msg.media_url)} 
+                                                        controls 
+                                                        className="max-h-60 w-full rounded-lg shadow-sm"
+                                                    />
+                                                ) : msg.type === 'audio' ? (
+                                                    <audio 
+                                                        src={getMediaUrl(msg.media_url)} 
+                                                        controls 
+                                                        className="w-full max-w-[240px] rounded-lg mt-1"
+                                                    />
+                                                ) : (
+                                                    <a 
+                                                        href={getMediaUrl(msg.media_url)} 
+                                                        target="_blank" 
+                                                        rel="noopener noreferrer"
+                                                        className={`flex items-center gap-3 p-3 rounded-xl border transition-all duration-300 ${
+                                                            isMe 
+                                                                ? 'bg-white/10 border-white/20 hover:bg-white/20 text-white' 
+                                                                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100'
+                                                        }`}
+                                                    >
+                                                        <div className="p-2 bg-black/10 dark:bg-white/10 rounded-lg">
+                                                            <FileText className="h-5 w-5" />
+                                                        </div>
+                                                        <div className="flex-1 min-w-0">
+                                                            <div className="text-xs font-semibold truncate leading-tight">
+                                                                {msg.media_filename || 'Documento'}
+                                                            </div>
+                                                            <div className="text-[9px] opacity-70 mt-0.5 uppercase tracking-wider">
+                                                                {msg.media_mime_type?.split('/')[1] || 'ARQUIVO'}
+                                                            </div>
+                                                        </div>
+                                                        <Download className="h-4 w-4 opacity-50 hover:opacity-100" />
+                                                    </a>
+                                                )}
+                                            </div>
+                                        )}
+                                        {msg.content && !msg.location_data && (
+                                            <div className="leading-relaxed break-words whitespace-pre-wrap selection:bg-emerald-500/30 select-text flex flex-col">
+                                                <span>
+                                                    {msg.is_deleted ? (
+                                                        <div className="flex flex-col gap-1">
+                                                            <div className="flex items-center gap-1.5 opacity-80 text-sm italic">
+                                                                <Ban className="h-3.5 w-3.5" />
+                                                                <span className="text-slate-500 dark:text-slate-400"> Esta mensagem foi apagada</span>
+                                                                <button 
+                                                                    onClick={() => setShowDeletedId(showDeletedId === msg.id ? null : msg.id)} 
+                                                                    className="ml-1 hover:bg-slate-200 dark:hover:bg-slate-700 p-1 rounded-full cursor-pointer opacity-50 hover:opacity-100 transition-all"
+                                                                    title="Ver mensagem original"
+                                                                >
+                                                                    <Eye className="h-3.5 w-3.5" />
+                                                                </button>
+                                                            </div>
+                                                            {showDeletedId === msg.id && (
+                                                                <div className="mt-2 p-3 bg-slate-500/10 rounded-lg border-l-2 border-slate-500/40 text-[13px] relative animate-in fade-in zoom-in-95 duration-200 flex flex-col gap-2">
+                                                                    <div className="font-semibold opacity-70 text-[11px] uppercase tracking-wider">Mensagem original:</div>
+                                                                    <div className="opacity-90">{formatWhatsAppText(msg.content?.replace(/\n\n🚫 Esta mensagem foi apagada/g, '')?.replace(/🚫 Esta mensagem foi apagada/g, '')?.replace(/\[Mensagem apagada\]/g, '')?.trim())}</div>
+                                                                    <div className="mt-1 flex items-center gap-1.5 opacity-60 text-[10px] italic">
+                                                                        <Ban className="h-2.5 w-2.5" />
+                                                                        <span>Apagada em: {safeFormat(msg.deleted_at || msg.created_at || msg.createdAt, 'dd/MM/yy HH:mm')}</span>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    ) : editingMessageId === msg.id ? (
+                                                        <div className="flex flex-col gap-2 min-w-[200px] mt-1 text-slate-800 dark:text-slate-200">
+                                                            <textarea
+                                                                value={editInputText}
+                                                                onChange={(e) => setEditInputText(e.target.value)}
+                                                                className="w-full text-slate-800 bg-white dark:bg-slate-850 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-sm focus:outline-none focus:ring-1 focus:ring-emerald-500 focus:border-emerald-500"
+                                                                rows={2}
+                                                            />
+                                                            <div className="flex items-center justify-end gap-2 text-xs">
+                                                                <button
+                                                                    onClick={() => {
+                                                                        setEditingMessageId(null);
+                                                                        setEditInputText('');
+                                                                    }}
+                                                                    className="px-2.5 py-1 rounded bg-black/10 hover:bg-black/20 text-white/90 dark:text-slate-200 transition-colors"
+                                                                >
+                                                                    Cancelar
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => handleEditMessage(msg.id, editInputText)}
+                                                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition-colors flex items-center gap-1"
+                                                                >
+                                                                    Salvar
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    ) : (
+                                                        formatWhatsAppText(msg.content)
+                                                    )}
+                                                </span>
+                                            </div>
+                                        )}
+
+                                        {deletingMessageId === msg.id && (
+                                            <div className="mt-2 p-3 bg-red-500/10 rounded-lg border-l-2 border-red-500/40 text-[13px] relative animate-in fade-in zoom-in-95 duration-200 flex flex-col gap-2">
+                                                <div className="font-semibold text-red-100 opacity-90 text-[11px] uppercase tracking-wider">Apagar mensagem para todos?</div>
+                                                <div className="flex items-center gap-2 mt-1">
+                                                    <button
+                                                        onClick={() => setDeletingMessageId(null)}
+                                                        className="px-2 py-0.5 rounded bg-black/10 hover:bg-black/20 text-white/90 text-xs transition-colors"
+                                                    >
+                                                        Não
+                                                    </button>
+                                                    <button
+                                                        onClick={() => handleDeleteMessage(msg.id)}
+                                                        className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors"
+                                                    >
+                                                        Sim, apagar
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        )}
+                                        {msg.is_edited && !msg.is_deleted && (
+                                            <div className="flex flex-col">
+                                                <div className="flex items-center gap-1 mt-0.5 justify-end">
+                                                    <span className="text-[10px] opacity-70 italic font-medium">Editada</span>
+                                                    <button 
+                                                        onClick={() => setShowEditHistoryId(showEditHistoryId === msg.id ? null : msg.id)}
+                                                        className="hover:bg-slate-200 dark:hover:bg-slate-700 p-1 rounded-full cursor-pointer opacity-50 hover:opacity-100 transition-all"
+                                                        title="Ver histórico de edições"
+                                                    >
+                                                        <Pencil className="h-3 w-3" />
+                                                    </button>
+                                                </div>
+                                                {showEditHistoryId === msg.id && msg.edit_history && Array.isArray(msg.edit_history) && msg.edit_history.length > 0 && (
+                                                    <div className="mt-2 p-3 bg-slate-500/10 rounded-lg border-l-2 border-emerald-500/40 text-[13px] relative animate-in fade-in zoom-in-95 duration-200 flex flex-col gap-3">
+                                                        <div className="font-semibold opacity-70 text-[11px] uppercase tracking-wider flex items-center gap-1.5">
+                                                            <Pencil className="h-3 w-3" /> Histórico de Edição:
+                                                        </div>
+                                                        {msg.edit_history.slice().reverse().map((histItem: any, idx: number) => (
+                                                            <div key={idx} className="flex flex-col gap-1 border-b border-slate-500/10 last:border-0 pb-2 last:pb-0">
+                                                                <div className="opacity-90">{formatWhatsAppText(histItem.content)}</div>
+                                                                <div className="text-[10px] italic opacity-60">
+                                                                    Editada em: {safeFormat(histItem.editedAt, 'dd/MM/yy HH:mm')}
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        )}
+                                        <div className="flex items-center justify-end gap-1.5 mt-1.5 select-none">
+                                            <span className={`text-[9px] font-medium ${
+                                                isMe ? 'text-white/70' : 'text-slate-400'
+                                            }`}>
+                                                {safeFormat(msg.created_at || msg.createdAt, 'HH:mm')}
+                                            </span>
+                                            {isMe && (
+                                                <div className="flex items-center">
+                                                    {msg.status === 'pending' && <Clock className="h-3 w-3 text-white/50" />}
+                                                    {msg.status === 'failed' && <AlertCircle className="h-3.5 w-3.5 text-red-400" />}
+                                                    {(!msg.status || msg.status === 'sent') && <Check className="h-3.5 w-3.5 text-white/70" />}
+                                                    {msg.status === 'delivered' && <CheckCheck className="h-3.5 w-3.5 text-white/70" />}
+                                                    {msg.status === 'read' && <CheckCheck className="h-3.5 w-3.5 text-blue-300" />}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                        <div ref={endRef} />
+                    </div>
+
+                    {/* Footer Input Area */}
+                    <div className="p-4 border-t border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-950/40 backdrop-blur-md flex items-center gap-3 relative shadow-inner">
+                        {/* Custom File Upload Hidden Field */}
+                        <input 
+                            type="file" 
+                            ref={fileInputRef} 
+                            onChange={handleFileChange} 
+                            className="hidden" 
+                        />
+
+                        {/* Attach Files Button */}
+                        <div className="relative group">
+                            <button 
+                                onClick={handleTriggerAttachment}
+                                disabled={sending}
+                                className="h-10 w-10 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200/40 dark:border-slate-800 flex items-center justify-center text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors shadow-sm"
+                            >
+                                <Paperclip className="h-4 w-4" />
+                            </button>
+                            <div className="absolute bottom-full left-0 mb-3 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                Enviar documento ou imagem
+                            </div>
+                        </div>
+
+                        {/* Text Message Field */}
+                        <div className="relative flex-1 flex items-center bg-slate-100 dark:bg-slate-900 border border-slate-200/40 dark:border-slate-800 rounded-xl focus-within:ring-1 focus-within:ring-emerald-500 transition-all duration-300 pl-2 pr-1 shadow-inner">
+                            <QuickMessagesTrigger 
+                                input={input} 
+                                onSelect={(msg) => setInput(msg)} 
+                            />
+                            <textarea
+                                key={inputResetKey}
+                                value={input}
+                                onChange={e => {
+                                    setInput(e.target.value);
+                                    e.target.style.height = 'auto';
+                                    e.target.style.height = Math.min(e.target.scrollHeight, 150) + 'px';
+                                }}
+                                onKeyDown={e => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                        e.preventDefault();
+                                        handleSend();
+                                    }
+                                }}
+                                placeholder="Digite sua mensagem de resposta..."
+                                className="flex-1 bg-transparent border-0 focus:ring-0 focus-visible:ring-0 focus:outline-none resize-none text-sm min-h-[40px] max-h-[150px] py-[10px] text-slate-800 dark:text-slate-100 overflow-y-auto w-full custom-scrollbar leading-relaxed scroll-smooth"
+                                disabled={sending}
+                                rows={1}
+                                style={{ height: '40px' }}
+                            />
+                            
+                            {/* Smiley */}
+                            <EmojiPickerPopover 
+                                className="p-1.5 hover:bg-transparent text-slate-400 hover:text-slate-600 transition-colors" 
+                                onEmojiSelect={(emoji) => {
+                                    setInput(prev => prev + emoji);
+                                }} 
+                            />
+                        </div>
+
+                        {/* Submit Send Button */}
+                        <div className="relative group">
+                            <Button 
+                                size="icon" 
+                                onClick={handleSend} 
+                                disabled={!input.trim() || sending}
+                                className="h-10 w-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white shadow-md hover:shadow-emerald-500/10 disabled:opacity-40 disabled:hover:shadow-none hover:scale-105 active:scale-95 transition-all duration-300 flex items-center justify-center"
+                            >
+                                {sending ? (
+                                    <Loader2 className="h-4 w-4 animate-spin" />
+                                ) : (
+                                    <Send className="h-4.5 w-4.5" />
+                                )}
+                            </Button>
+                            <div className="absolute bottom-full right-0 mb-3 hidden group-hover:block bg-slate-900/90 text-white text-[10px] font-medium px-2.5 py-1 rounded shadow-lg whitespace-nowrap z-50 pointer-events-none border border-slate-800 animate-message">
+                                Enviar resposta
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            ) : (
+                /* Unselected / Empty State Window */
+                <div className="flex-1 flex flex-col items-center justify-center text-slate-400/80 select-none bg-slate-50/20 dark:bg-slate-950/5">
+                    <div className="p-6 rounded-full bg-gradient-to-br from-emerald-500/10 to-teal-500/5 dark:from-emerald-500/15 dark:to-teal-500/5 mb-4 border border-emerald-500/10 dark:border-emerald-500/20 shadow-inner relative group cursor-default">
+                        <MessageSquare className="h-16 w-16 text-emerald-500 dark:text-emerald-400" />
+                        <span className="absolute -top-1 -right-1 flex h-4 w-4">
+                            <span className="relative inline-flex rounded-full h-4 w-4 bg-emerald-500"></span>
+                        </span>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Painel de Atendimentos Pluggor
+                    </h3>
+                    <p className="text-xs text-slate-400 text-center max-w-sm mt-1.5 leading-relaxed font-medium">
+                        Selecione uma conversa ativa na barra lateral para iniciar o atendimento em tempo real com seu cliente.
+                    </p>
+                </div>
+            )}
+
+            {/* Custom Premium Context Menu */}
+            {contextMenuMsg && contextMenuCoords && (
+                <div 
+                    className="fixed bg-slate-900/95 dark:bg-slate-950/95 text-white/95 border border-slate-800/80 rounded-2xl shadow-2xl py-2 px-1 z-[9999] min-w-[200px] backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 flex flex-col gap-0.5 select-none"
+                    style={{ 
+                        left: Math.min(contextMenuCoords.x, typeof window !== 'undefined' ? window.innerWidth - 220 : 0), 
+                        top: Math.min(contextMenuCoords.y, typeof window !== 'undefined' ? window.innerHeight - 285 : 0) 
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                >
+                    {/* Visual emojis bar exactly as in the mock! */}
+                    <div className="flex items-center justify-around gap-1.5 px-3 py-1.5 border-b border-slate-800/60 mb-1.5 text-base">
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-base bg-transparent border-0" title="Legal">👍</button>
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-base bg-transparent border-0" title="Coração">❤️</button>
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-base bg-transparent border-0" title="Riso">😂</button>
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-base bg-transparent border-0" title="Surpreso">😮</button>
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-base bg-transparent border-0" title="Triste">😢</button>
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-base bg-transparent border-0" title="Oração">🙏</button>
+                        <button className="hover:scale-125 transition-transform p-1 cursor-pointer text-xs text-white/50 hover:text-white bg-transparent border-0 font-bold" title="Outros">➕</button>
+                    </div>
+
+                    <button 
+                        onClick={() => alert('Funcionalidade em desenvolvimento!')}
+                        className="flex items-center gap-3 px-3 py-2 text-xs font-medium hover:bg-white/10 dark:hover:bg-slate-850 rounded-lg text-left transition-colors cursor-pointer bg-transparent border-0 text-white"
+                    >
+                        <Reply className="h-4 w-4 opacity-70" />
+                        <span className="flex-1">Responder</span>
+                    </button>
+
+                    {contextMenuMsg.content && (
+                        <button 
+                            onClick={() => {
+                                handleCopyText(contextMenuMsg);
+                                setContextMenuMsg(null);
+                                setContextMenuCoords(null);
+                            }}
+                            className="flex items-center gap-3 px-3 py-2 text-xs font-medium hover:bg-white/10 dark:hover:bg-slate-850 rounded-lg text-left transition-colors cursor-pointer bg-transparent border-0 text-white"
+                        >
+                            <Copy className="h-4 w-4 opacity-70" />
+                            <span className="flex-1">Copiar</span>
+                            {copiedMessageId === contextMenuMsg.id && (
+                                <span className="text-[10px] text-emerald-400 font-bold ml-auto animate-pulse">Copiado!</span>
+                            )}
+                        </button>
+                    )}
+
+                    <button 
+                        onClick={() => alert('Funcionalidade em desenvolvimento!')}
+                        className="flex items-center gap-3 px-3 py-2 text-xs font-medium hover:bg-white/10 dark:hover:bg-slate-850 rounded-lg text-left transition-colors cursor-pointer border-b border-slate-800/40 pb-2 mb-1 bg-transparent text-white"
+                    >
+                        <Forward className="h-4 w-4 opacity-70" />
+                        <span className="flex-1">Encaminhar</span>
+                    </button>
+
+                    <button 
+                        onClick={() => alert('Funcionalidade em desenvolvimento!')}
+                        className="flex items-center gap-3 px-3 py-2 text-xs font-medium hover:bg-white/10 dark:hover:bg-slate-850 rounded-lg text-left transition-colors cursor-pointer border-b border-slate-800/40 pb-2 mb-1 bg-transparent text-white"
+                    >
+                        <CheckSquare className="h-4 w-4 opacity-70" />
+                        <span className="flex-1">Selecionar</span>
+                    </button>
+
+                    {(contextMenuMsg.direction === 'out' || contextMenuMsg.is_from_me) && !contextMenuMsg.is_deleted && (
+                        <>
+                            {(contextMenuMsg.type === 'conversation' || contextMenuMsg.type === 'extendedTextMessage') && (
+                                <button 
+                                    onClick={() => {
+                                        setEditingMessageId(contextMenuMsg.id);
+                                        setEditInputText(contextMenuMsg.content || '');
+                                        setContextMenuMsg(null);
+                                        setContextMenuCoords(null);
+                                    }}
+                                    className="flex items-center gap-3 px-3 py-2 text-xs font-medium hover:bg-white/10 dark:hover:bg-slate-850 rounded-lg text-left transition-colors cursor-pointer border-b border-slate-800/40 pb-2 mb-1 bg-transparent text-amber-400"
+                                >
+                                    <Pencil className="h-4 w-4 opacity-70 text-amber-400" />
+                                    <span className="flex-1 text-amber-400 font-semibold">Editar</span>
+                                </button>
+                            )}
+
+                            <button 
+                                onClick={() => {
+                                    setDeletingMessageId(contextMenuMsg.id);
+                                    setContextMenuMsg(null);
+                                    setContextMenuCoords(null);
+                                }}
+                                className="flex items-center gap-3 px-3 py-2 text-xs font-medium hover:bg-red-500/10 hover:text-red-400 dark:hover:bg-red-950/30 rounded-lg text-left transition-colors cursor-pointer text-red-400 bg-transparent border-0"
+                            >
+                                <Trash2 className="h-4 w-4 opacity-70" />
+                                <span className="flex-1 font-semibold">Apagar (para todos)</span>
+                            </button>
+                        </>
+                    )}
+                </div>
+            )}
+
+            {/* Contact Sidebar Modal */}
+            {showContactSidebar && selectedContactForSidebar && (
+                <>
+                    {/* Overlay */}
+                    <div
+                        className="fixed inset-0 bg-black/40 z-[999] backdrop-blur-sm"
+                        onClick={() => setShowContactSidebar(false)}
+                        style={{ animation: 'fadeIn 0.3s ease-out' }}
+                    />
+                    
+                    {/* Sidebar */}
+                    <div
+                        className="fixed right-0 top-0 h-full w-96 bg-white dark:bg-slate-950 shadow-2xl z-[1000] flex flex-col border-l border-slate-200 dark:border-slate-800"
+                        style={{ animation: 'slideInRight 0.3s ease-out' }}
+                    >
+                        {/* Header */}
+                        <div className="flex items-center justify-between p-6 border-b border-slate-200 dark:border-slate-800">
+                            <h2 className="text-xl font-bold text-slate-900 dark:text-white">Detalhes do Contato</h2>
+                            <button
+                                onClick={() => setShowContactSidebar(false)}
+                                className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+                                title="Fechar (ESC)"
+                            >
+                                <X className="h-5 w-5 text-slate-600 dark:text-slate-400" />
+                            </button>
+                        </div>
+
+                        {/* Content */}
+                        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+                            {/* Avatar Grande */}
+                            <div className="flex justify-center">
+                                <div className="relative">
+                                    {selectedContactForSidebar.profilePicture ? (
+                                        <img
+                                            src={getMediaUrl(selectedContactForSidebar.profilePicture)}
+                                            alt={selectedContactForSidebar.nomeExibicao}
+                                            className="h-32 w-32 rounded-full border-4 border-emerald-500 shadow-lg object-cover"
+                                        />
+                                    ) : (
+                                        <div className="h-32 w-32 rounded-full border-4 border-emerald-500 shadow-lg bg-slate-500 dark:bg-slate-700 flex items-center justify-center text-white text-4xl font-bold">
+                                            {selectedContactForSidebar.nomeExibicao?.charAt(0).toUpperCase()}
+                                        </div>
+                                    )}
+                                    {selectedContactForSidebar.profilePicture && (
+                                        <div className="absolute bottom-0 right-0 h-4 w-4 bg-emerald-500 rounded-full border-2 border-white dark:border-slate-950" />
+                                    )}
+                                </div>
+                            </div>
+
+                            {/* Nome */}
+                            <div className="text-center">
+                                <h3 className="text-2xl font-bold text-slate-900 dark:text-white mb-1">
+                                    {selectedContactForSidebar.nomeExibicao}
+                                </h3>
+                                <p className="text-sm text-slate-500 dark:text-slate-400">
+                                    {selectedContactForSidebar.phoneFormatted}
+                                </p>
+                            </div>
+
+                            {/* Divider */}
+                            <div className="h-px bg-slate-200 dark:bg-slate-800" />
+
+                            {/* Informacoes */}
+                            <div className="space-y-4">
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Telefone</label>
+                                    <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 flex items-center gap-2">
+                                        <Phone className="h-4 w-4 text-emerald-500" />
+                                        {selectedContactForSidebar.phoneFormatted}
+                                    </p>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Numero do Ticket</label>
+                                    <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 flex items-center gap-2">
+                                        <CheckSquare className="h-4 w-4 text-blue-500" />
+                                        {selectedContactForSidebar.ticketNumber || 'N/A'}
+                                    </p>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Status do Ticket</label>
+                                    <div className="mt-1 flex items-center gap-2">
+                                        <div
+                                            className={`h-3 w-3 rounded-full ${
+                                                selectedContactForSidebar.ticketStatus === 'open'
+                                                    ? 'bg-emerald-500'
+                                                    : selectedContactForSidebar.ticketStatus === 'pending'
+                                                    ? 'bg-yellow-500'
+                                                    : 'bg-slate-400'
+                                            }`}
+                                        />
+                                        <span className="text-sm font-medium text-slate-900 dark:text-white capitalize">
+                                            {selectedContactForSidebar.ticketStatus === 'open'
+                                                ? 'Aberto'
+                                                : selectedContactForSidebar.ticketStatus === 'pending'
+                                                ? 'Pendente'
+                                                : 'Fechado'}
+                                        </span>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Atendente</label>
+                                    <p className="text-sm font-medium text-slate-900 dark:text-white mt-1 flex items-center gap-2">
+                                        <User className="h-4 w-4 text-purple-500" />
+                                        {selectedContactForSidebar.attendant}
+                                    </p>
+                                </div>
+
+                                <div>
+                                    <label className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Ultima Interacao</label>
+                                    <p className="text-sm font-medium text-slate-900 dark:text-white mt-1">
+                                        {selectedContactForSidebar.lastInteraction
+                                            ? new Date(selectedContactForSidebar.lastInteraction).toLocaleString('pt-BR')
+                                            : 'Sem historico'}
+                                    </p>
+                                </div>
+                            </div>
+
+                            {/* Divider */}
+                            <div className="h-px bg-slate-200 dark:bg-slate-800" />
+
+                            {/* Acoes */}
+                            <div className="space-y-2">
+                                <button
+                                    onClick={() => {
+                                        navigator.clipboard.writeText(selectedContactForSidebar.phoneFormatted);
+                                        alert('Numero copiado para a area de transferencia!');
+                                    }}
+                                    className="w-full px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
+                                >
+                                    <Copy className="h-4 w-4" />
+                                    Copiar Numero
+                                </button>
+
+                                <button
+                                    onClick={() => {
+                                        window.open(`https://wa.me/${selectedContactForSidebar.phone}`, '_blank');
+                                    }}
+                                    className="w-full px-4 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-white rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
+                                >
+                                    <MessageSquare className="h-4 w-4" />
+                                    Abrir no WhatsApp
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </>
+            )}
+
+            <style>{`
+                @keyframes fadeIn {
+                    from { opacity: 0; }
+                    to { opacity: 1; }
+                }
+                @keyframes slideInRight {
+                    from {
+                        transform: translateX(100%);
+                        opacity: 0;
+                    }
+                    to {
+                        transform: translateX(0);
+                        opacity: 1;
+                    }
+                }
+            `}</style>
+        </div>
+    );
+}

@@ -1,0 +1,359 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated/prisma-client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model mod_pluggor_whatsapp_instances {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id    String
+  name         String    @db.VarChar(150)
+  instance_key String?   @db.VarChar(255)
+  gateway_type String    @default("evolution_api") @db.VarChar(50)
+  api_url      String    @db.VarChar(500)
+  api_key      String    @db.VarChar(500)
+  phone_number String?   @db.VarChar(50)
+  phone_name   String?   @db.VarChar(255)
+  status       String    @default("disconnected") @db.VarChar(50)
+  webhook_url  String?   @db.VarChar(500)
+  is_default   Boolean?  @default(false)
+  settings     Json?
+  allowed_queue_ids String[] @default([])
+  default_queue_id  String?  @db.Uuid
+  created_at   DateTime? @default(now()) @db.Timestamp(6)
+  updated_at   DateTime? @default(now()) @db.Timestamp(6)
+  deleted_at   DateTime? @db.Timestamp(6)
+
+  conversations mod_pluggor_whatsapp_conversations[]
+  campaigns     mod_pluggor_whatsapp_campaigns[]
+}
+
+model mod_pluggor_whatsapp_contacts {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id             String
+  phone                 String    @db.VarChar(50)
+  phone_formatted       String    @db.VarChar(50)
+  nome_whatsapp         String?   @db.VarChar(255)
+  nome_manual           String?   @db.VarChar(255)
+  nome_exibicao         String    @db.VarChar(255)
+  profile_picture       String?   @db.VarChar(500)
+  profile_picture_source_identity String? @db.VarChar(100)
+  profile_picture_source_capability String? @db.VarChar(50)
+  profile_picture_updated_at DateTime? @db.Timestamp(6)
+  last_interaction      DateTime? @db.Timestamp(6)
+  created_at            DateTime? @default(now()) @db.Timestamp(6)
+  updated_at            DateTime? @default(now()) @db.Timestamp(6)
+  deleted_at            DateTime? @db.Timestamp(6)
+
+  identities            mod_pluggor_whatsapp_contact_identities[]
+  conversations         mod_pluggor_whatsapp_conversations[]
+  messages              mod_pluggor_whatsapp_messages[]
+
+  @@unique([tenant_id, phone])
+  @@index([tenant_id, nome_exibicao])
+}
+
+model mod_pluggor_whatsapp_contact_identities {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id     String
+  contact_id    String    @db.Uuid
+  jid           String    @db.VarChar(100)
+  jid_type      String    @db.VarChar(20) // 'pn' | 'lid' | 'device' | 'unknown'
+  is_primary    Boolean   @default(false)
+  status        String    @default("active") @db.VarChar(20)
+  confidence_score Decimal? @default(1.0000) @db.Decimal(5, 4)
+  source        String?   @db.VarChar(50)
+  linked_by     String?   @db.VarChar(50)
+  last_seen_at  DateTime? @db.Timestamp(6)
+  last_validated_at DateTime? @db.Timestamp(6)
+  last_send_success_at DateTime? @db.Timestamp(6)
+  last_send_failure_at DateTime? @db.Timestamp(6)
+  created_at    DateTime? @default(now()) @db.Timestamp(6)
+  updated_at    DateTime? @default(now()) @db.Timestamp(6)
+
+  contact       mod_pluggor_whatsapp_contacts @relation(fields: [contact_id], references: [id], onDelete: Cascade)
+
+  @@unique([tenant_id, jid])
+  @@index([tenant_id, status])
+}
+
+model mod_pluggor_whatsapp_identity_events {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id        String
+  contact_id       String?   @db.Uuid
+  identity_id      String?   @db.Uuid
+  event_type       String    @db.VarChar(50)
+  source           String?   @db.VarChar(50)
+  confidence_score Decimal?  @db.Decimal(5, 4)
+  payload          Json?
+  created_at       DateTime  @default(now()) @db.Timestamp(6)
+
+  @@index([tenant_id, contact_id])
+  @@index([tenant_id, identity_id])
+  @@index([tenant_id, event_type])
+}
+
+model mod_pluggor_whatsapp_identity_reconciliation_jobs {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id             String
+  status                String    @default("pending") @db.VarChar(20)
+  reason                String?   @db.VarChar(100)
+  candidate_identity_id String?   @db.Uuid
+  source_contact_id     String?   @db.Uuid
+  target_contact_id     String?   @db.Uuid
+  confidence_score      Decimal?  @db.Decimal(5, 4)
+  payload               Json?
+  locked_at             DateTime? @db.Timestamp(6)
+  processed_at          DateTime? @db.Timestamp(6)
+  created_at            DateTime  @default(now()) @db.Timestamp(6)
+  updated_at            DateTime  @default(now()) @db.Timestamp(6)
+
+  @@index([tenant_id, status], map: "idx_mod_whatsapp_reconcile_status")
+  @@index([tenant_id, candidate_identity_id], map: "idx_mod_whatsapp_reconcile_candidate")
+}
+
+model mod_pluggor_whatsapp_contact_merge_events {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id        String
+  source_contact_id String   @db.Uuid
+  target_contact_id String   @db.Uuid
+  merged_by        String?   @db.VarChar(50)
+  confidence_score Decimal?  @db.Decimal(5, 4)
+  status           String    @default("applied") @db.VarChar(20)
+  reversible_until DateTime? @db.Timestamp(6)
+  payload          Json?
+  created_at       DateTime  @default(now()) @db.Timestamp(6)
+  rolled_back_at   DateTime? @db.Timestamp(6)
+
+  @@index([tenant_id, source_contact_id])
+  @@index([tenant_id, target_contact_id])
+  @@index([tenant_id, status])
+}
+
+model mod_pluggor_whatsapp_conversations {
+  id                         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id                  String
+  instance_id                String?   @db.Uuid
+  contact_id                 String?   @db.Uuid
+  remote_jid                 String    @db.VarChar(100)
+  alt_jid                    String?   @db.VarChar(255)
+  contact_name               String?   @db.VarChar(255)
+  contact_phone              String    @db.VarChar(50)
+  profile_picture            String?   @db.VarChar(500)
+  profile_picture_updated_at DateTime? @db.Timestamp(6)
+  last_message               String?
+  last_message_time          DateTime? @db.Timestamp(6)
+  unread_count               Int       @default(0)
+  is_group                   Boolean?  @default(false)
+  conversation_type          String    @default("individual") @db.VarChar(20)
+  rel_type                   String?   @db.VarChar(50)
+  rel_id                     String?   @db.Uuid
+  assigned_staff             String?   @db.Uuid
+  label_id                   String?   @db.Uuid
+  status                     String    @default("open") @db.VarChar(20)
+  bot_paused                 Boolean?  @default(false)
+  is_ai_enabled              Boolean?  @default(false)
+  ai_context                 String?
+  session_expires_at         DateTime? @db.Timestamp(6)
+  created_at                 DateTime? @default(now()) @db.Timestamp(6)
+  updated_at                 DateTime? @default(now()) @db.Timestamp(6)
+  deleted_at                 DateTime? @db.Timestamp(6)
+ 
+  instance mod_pluggor_whatsapp_instances? @relation(fields: [instance_id], references: [id], onDelete: SetNull)
+  contact  mod_pluggor_whatsapp_contacts? @relation(fields: [contact_id], references: [id], onDelete: SetNull)
+  messages mod_pluggor_whatsapp_messages[]
+}
+
+model mod_pluggor_whatsapp_messages {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id         String
+  conversation_id   String    @db.Uuid
+  message_id        String    @db.VarChar(255)
+  sender_id         String    @db.VarChar(100)
+  sender_name       String?   @db.VarChar(255)
+  direction         String    @db.VarChar(20)
+  message_type      String    @default("text") @db.VarChar(50)
+  content           String?
+  transcription     String?
+  media_url         String?   @db.VarChar(500)
+  media_mime_type   String?   @db.VarChar(100)
+  media_filename    String?   @db.VarChar(255)
+  thumbnail         String?
+  quoted_message_id String?   @db.VarChar(255)
+  quoted_content    String?
+  reactions         Json?
+  status            String    @default("pending") @db.VarChar(20)
+  error_message     String?
+  staff_id          String?   @db.Uuid
+  is_system         Boolean?  @default(false)
+  is_read           Boolean?  @default(false)
+  is_ai_response    Boolean?  @default(false)
+  is_deleted        Boolean?  @default(false)
+  is_edited         Boolean?  @default(false)
+  is_forwarded      Boolean?  @default(false)
+  edit_history      Json?
+  location_data     Json?
+  original_jid      String?   @db.VarChar(100)
+  normalized_jid    String?   @db.VarChar(100)
+  sender_jid        String?   @db.VarChar(100)
+  participant       String?   @db.VarChar(100)
+  device_metadata   Json?
+  resolved_contact_id String? @db.Uuid
+  created_at        DateTime? @default(now()) @db.Timestamp(6)
+
+  conversation mod_pluggor_whatsapp_conversations @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
+  resolved_contact  mod_pluggor_whatsapp_contacts? @relation(fields: [resolved_contact_id], references: [id], onDelete: SetNull)
+}
+
+model mod_pluggor_whatsapp_templates {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id      String
+  name           String    @db.VarChar(255)
+  category       String?   @db.VarChar(100)
+  language       String?   @default("pt_BR") @db.VarChar(10)
+  header_type    String?   @default("none") @db.VarChar(20)
+  header_content String?
+  body_content   String
+  footer_content String?   @db.VarChar(60)
+  buttons_type   String?   @default("none") @db.VarChar(20)
+  buttons_data   Json?
+  media_file     String?   @db.VarChar(255)
+  is_active      Boolean?  @default(true)
+  added_by       String?   @db.Uuid
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+  updated_at     DateTime? @default(now()) @db.Timestamp(6)
+
+  campaigns mod_pluggor_whatsapp_campaigns[]
+}
+
+model mod_pluggor_whatsapp_campaigns {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id         String
+  name              String    @db.VarChar(255)
+  description       String?
+  instance_id       String?   @db.Uuid
+  template_id       String?   @db.Uuid
+  rel_type          String?   @default("leads") @db.VarChar(20)
+  select_all        Boolean?  @default(false)
+  filter_criteria   Json?
+  scheduled_at      DateTime? @db.Timestamp(6)
+  send_immediately  Boolean?  @default(false)
+  is_paused         Boolean?  @default(false)
+  is_sent           Boolean?  @default(false)
+  total_recipients  Int?      @default(0)
+  sent_count        Int?      @default(0)
+  delivered_count   Int?      @default(0)
+  read_count        Int?      @default(0)
+  failed_count      Int?      @default(0)
+  status            String?   @default("draft") @db.VarChar(20)
+  added_by          String?   @db.Uuid
+  created_at        DateTime? @default(now()) @db.Timestamp(6)
+  updated_at        DateTime? @default(now()) @db.Timestamp(6)
+  completed_at      DateTime? @db.Timestamp(6)
+
+  instance   mod_pluggor_whatsapp_instances? @relation(fields: [instance_id], references: [id], onDelete: SetNull)
+  template   mod_pluggor_whatsapp_templates? @relation(fields: [template_id], references: [id], onDelete: SetNull)
+  recipients mod_pluggor_whatsapp_campaign_recipients[]
+}
+
+model mod_pluggor_whatsapp_campaign_recipients {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id      String
+  campaign_id    String    @db.Uuid
+  rel_type       String?   @db.VarChar(50)
+  rel_id         String?   @db.Uuid
+  phone_number   String    @db.VarChar(50)
+  contact_name   String?   @db.VarChar(255)
+  custom_params  Json?
+  message_id     String?   @db.VarChar(255)
+  status         String?   @default("pending") @db.VarChar(20)
+  error_message  String?
+  sent_at        DateTime? @db.Timestamp(6)
+  delivered_at   DateTime? @db.Timestamp(6)
+  read_at        DateTime? @db.Timestamp(6)
+  created_at     DateTime? @default(now()) @db.Timestamp(6)
+
+  campaign mod_pluggor_whatsapp_campaigns @relation(fields: [campaign_id], references: [id], onDelete: Cascade)
+}
+
+model mod_pluggor_whatsapp_canned_replies {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id   String
+  title       String    @db.VarChar(255)
+  shortcut    String?   @db.VarChar(50)
+  content     String
+  has_media   Boolean?  @default(false)
+  media_file  String?   @db.VarChar(255)
+  media_type  String?   @db.VarChar(50)
+  is_public   Boolean?  @default(false)
+  usage_count Int?      @default(0)
+  added_by    String?   @db.Uuid
+  created_at  DateTime? @default(now()) @db.Timestamp(6)
+}
+
+model mod_pluggor_whatsapp_labels {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id   String
+  name        String    @db.VarChar(100)
+  color       String?   @default("#3498db") @db.VarChar(7)
+  description String?   @db.VarChar(255)
+  sort_order  Int?      @default(0)
+  created_at  DateTime? @default(now()) @db.Timestamp(6)
+}
+
+model mod_pluggor_whatsapp_bot_flows {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id           String
+  instance_id         String?   @db.Uuid
+  name                String    @db.VarChar(100)
+  description         String?
+  is_active           Boolean?  @default(true)
+  trigger_type        String?   @default("keyword") @db.VarChar(20)
+  trigger_keywords    String?
+  rel_type            String?   @default("all") @db.VarChar(50)
+  priority            Int?      @default(0)
+  business_hours_only Boolean?  @default(false)
+  schedule_type       String?   @default("always") @db.VarChar(20)
+  delay_min           Int?      @default(3)
+  delay_max           Int?      @default(6)
+  session_timeout     Int?      @default(30)
+  created_by          String?   @db.Uuid
+  created_at          DateTime? @default(now()) @db.Timestamp(6)
+  updated_at          DateTime? @default(now()) @db.Timestamp(6)
+
+  nodes mod_pluggor_whatsapp_bot_nodes[]
+  edges mod_pluggor_whatsapp_bot_edges[]
+}
+
+model mod_pluggor_whatsapp_bot_nodes {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id    String
+  flow_id      String    @db.Uuid
+  node_type    String    @db.VarChar(20)
+  node_label   String?   @db.VarChar(100)
+  content      String?
+  options_json Json?
+  position_x   Int?      @default(0)
+  position_y   Int?      @default(0)
+  sort_order   Int?      @default(0)
+  created_at   DateTime? @default(now()) @db.Timestamp(6)
+
+  flow mod_pluggor_whatsapp_bot_flows @relation(fields: [flow_id], references: [id], onDelete: Cascade)
+}
+
+model mod_pluggor_whatsapp_bot_edges {
+  id               String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenant_id        String
+  flow_id          String  @db.Uuid
+  source_node_id   String  @db.Uuid
+  target_node_id   String  @db.Uuid
+  condition_type   String? @db.VarChar(50)
+  condition_value  String? @db.VarChar(255)
+  sort_order       Int?    @default(0)
+
+  flow mod_pluggor_whatsapp_bot_flows @relation(fields: [flow_id], references: [id], onDelete: Cascade)
+}

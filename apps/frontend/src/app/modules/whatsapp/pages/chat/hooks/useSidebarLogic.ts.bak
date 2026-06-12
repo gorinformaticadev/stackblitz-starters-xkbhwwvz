@@ -1,0 +1,50 @@
+import { useMemo, useCallback } from 'react';
+import { useUiStore } from '../stores/ui.store';
+import { useConversationStore } from '../stores/conversation.store';
+
+export const useSidebarLogic = () => {
+    const conversations = useConversationStore(s => s.conversations) as any[];
+    const search = useUiStore(s => s.searchQuery);
+    const tab = useUiStore(s => s.tab);
+    const filterType = useUiStore(s => s.filterType);
+    const includeGroups = useUiStore(s => s.includeGroups);
+    const atendendoSubFilter = useUiStore(s => s.atendendoSubFilter);
+
+    const isMatchFilters = useCallback((c: any, currentTab: string) => {
+        const isFinalizado = c.status === 'FINALIZADO';
+        if (currentTab === 'pendentes') {
+            if (isFinalizado) return false;
+            if (c.status !== 'PENDENTE') return false;
+        } else if (currentTab === 'atendendo') {
+            if (isFinalizado) return false;
+            if (c.status !== 'EM_ATENDIMENTO') return false;
+            
+            // Subfiltros para "Atendendo"
+            if (atendendoSubFilter === 'aguardando_cliente' && !c.is_waiting_reply) return false;
+            if (atendendoSubFilter === 'sem_resposta' && c.is_waiting_reply) return false;
+            if (atendendoSubFilter === 'sla_vencido' && !c.sla_breached) return false;
+            
+        } else if (currentTab === 'fechados') {
+            if (!isFinalizado) return false;
+        }
+
+        if (!includeGroups && (c.is_group || c.isGroup)) return false;
+
+        return true;
+    }, [includeGroups, atendendoSubFilter]);
+
+    const filtered = useMemo(() => {
+        return conversations.filter(c => {
+            const matchesSearch = (c.contact_name || c.contactName || '').toLowerCase().includes(search.toLowerCase()) ||
+                                  (c.contact_phone || c.contactPhone || '').includes(search);
+            
+            if (!matchesSearch) return false;
+            return isMatchFilters(c, tab);
+        });
+    }, [conversations, search, tab, isMatchFilters]);
+
+    return {
+        filtered,
+        isMatchFilters
+    };
+};

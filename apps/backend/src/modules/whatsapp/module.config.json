@@ -1,0 +1,72 @@
+{
+    "name": "whatsapp",
+    "slug": "whatsapp",
+    "displayName": "WhatsApp",
+    "version": "1.0.1",
+    "description": "Módulo de Integração WhatsApp",
+    "author": "GOR Informatica",
+    "config": {
+        "permissions": [
+            "whatsapp.view",
+            "whatsapp.create",
+            "whatsapp.edit",
+            "whatsapp.delete",
+            "whatsapp.admin",
+            "whatsapp.connect",
+            "whatsapp.chat"
+        ],
+        "routes": [
+            {
+                "path": "/whatsapp/dashboard",
+                "component": "Home",
+                "title": "Dashboard WhatsApp",
+                "protected": true,
+                "permissions": [
+                    "whatsapp.view"
+                ]
+            },
+
+            {
+                "path": "/whatsapp/chat",
+                "component": "WhatsApp",
+                "title": "Conversas WhatsApp",
+                "protected": true,
+                "permissions": [
+                    "whatsapp.chat"
+                ]
+            },
+            {
+                "path": "/whatsapp/settings",
+                "component": "Settings",
+                "title": "Configurações",
+                "protected": true,
+                "permissions": [
+                    "whatsapp.admin"
+                ]
+            }
+        ],
+        "menuItems": [
+            {
+                "id": "whatsapp-main",
+                "label": "WhatsApp",
+                "icon": "MessageCircle",
+                "path": "/whatsapp",
+                "order": 10,
+                "permissions": [
+                    "whatsapp.view"
+                ]
+            }
+        ],
+        "database": {
+            "tables": [
+                "mod_whatsapp_sessions",
+                "mod_whatsapp_contacts",
+                "mod_whatsapp_conversations",
+                "mod_whatsapp_messages",
+                "mod_whatsapp_quick_replies",
+                "mod_whatsapp_tags"
+            ],
+            "migrations": true
+        }
+    }
+}

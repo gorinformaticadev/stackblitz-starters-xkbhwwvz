@@ -1,0 +1,92 @@
+:root {
+  /* Colors */
+  --wa-green: hsl(142, 76%, 36%);
+  --wa-light-green: hsl(142, 60%, 80%);
+  --wa-teal: hsl(175, 52%, 40%);
+  
+  --bubble-out: hsl(150, 60%, 90%);
+  --bubble-in: hsl(0, 0%, 100%);
+  
+  --text-main: hsl(0, 0%, 15%);
+  --text-secondary: hsl(0, 0%, 45%);
+  
+  --bg-app: hsl(210, 20%, 95%);
+  
+  /* Typography */
+  --font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-size-base: 15px;
+  --font-size-small: 12px;
+  
+  /* Layout & Borders */
+  --radius-bubble: 8px;
+  --radius-bubble-lg: 12px;
+  --spacing-xs: 4px;
+  --spacing-sm: 8px;
+  --spacing-md: 12px;
+  --spacing-lg: 16px;
+  
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 6px rgba(0, 0, 0, 0.05);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bubble-out: hsl(150, 40%, 18%);
+    --bubble-in: hsl(210, 10%, 20%);
+    --text-main: hsl(0, 0%, 90%);
+    --text-secondary: hsl(0, 0%, 65%);
+    --bg-app: hsl(210, 10%, 10%);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-family);
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  font-size: var(--font-size-base);
+}
+
+/* Base styles for message bubbles */
+.message-bubble {
+  max-width: 65%;
+  min-width: 120px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
+  border-radius: var(--radius-bubble-lg);
+  box-shadow: var(--shadow-sm);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  word-wrap: break-word;
+}
+
+.message-bubble.incoming {
+  background-color: var(--bubble-in);
+  align-self: flex-start;
+  border-top-left-radius: 0;
+}
+
+.message-bubble.outgoing {
+  background-color: var(--bubble-out);
+  align-self: flex-end;
+  border-top-right-radius: 0;
+}
+
+.message-time {
+  font-size: 11px;
+  color: var(--text-secondary);
+  align-self: flex-end;
+  margin-top: 4px;
+  margin-bottom: -4px;
+}
+
+.message-bubble.transparent-bubble {
+  background-color: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
